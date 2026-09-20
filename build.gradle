@@ -12,22 +12,60 @@ java {
 
 repositories { mavenCentral() }
 
+sourceSets {
+    dynamo {
+        java {
+            srcDirs = ['src/dynamo/java']
+        }
+        resources {
+            srcDirs = ['src/dynamo/resources']
+        }
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+    test {
+        compileClasspath += sourceSets.dynamo.output
+        runtimeClasspath += sourceSets.dynamo.output
+    }
+}
+
+configurations {
+    dynamoImplementation.extendsFrom implementation
+    dynamoRuntimeOnly.extendsFrom runtimeOnly
+}
+
 dependencies {
     // The main source set compiles against the JDK alone. The H2 driver is
     // loaded reflectively by java.sql.DriverManager at run time, so it is a
     // runtime dependency only. Add whatever you need for your document store.
     runtimeOnly 'com.h2database:h2:2.2.224'
 
+    dynamoImplementation platform('software.amazon.awssdk:bom:2.25.16')
+    dynamoImplementation 'software.amazon.awssdk:dynamodb'
+    dynamoImplementation 'software.amazon.awssdk:url-connection-client'
+
     testImplementation platform('org.junit:junit-bom:5.10.2')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+    testImplementation platform('software.amazon.awssdk:bom:2.25.16')
+    testImplementation 'software.amazon.awssdk:dynamodb'
+    testImplementation 'software.amazon.awssdk:url-connection-client'
+    testImplementation sourceSets.dynamo.output
 }
 
 application {
     mainClass = 'in.simplifymoney.ledgersync.App'
 }
 
-test { useJUnitPlatform() }
+tasks.named('run', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath + sourceSets.dynamo.runtimeClasspath
+}
+
+test { 
+    useJUnitPlatform()
+    classpath = sourceSets.test.runtimeClasspath + sourceSets.dynamo.output
+}
 
 // Dependency-free smoke run. Works with no network and no database.
 tasks.register('selfCheck', JavaExec) {

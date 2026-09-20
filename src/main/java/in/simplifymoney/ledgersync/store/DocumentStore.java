@@ -2,35 +2,86 @@ package in.simplifymoney.ledgersync.store;
 
 import in.simplifymoney.ledgersync.model.Category;
 import in.simplifymoney.ledgersync.model.NormalizedTxn;
+
 import java.math.BigDecimal;
-import java.time.YearMonth;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 /**
- * The document store the ledger is moving to. NOT IMPLEMENTED - this is yours.
- *
- * These three methods are the only access patterns this service has. Design
- * your documents so the engine can serve them directly. We are not going to
- * tell you what the documents should look like; that decision is the point of
- * the exercise.
- *
- * For each method your submission must report, at 100,000 transactions, how
- * many items the engine EXAMINED versus how many it RETURNED. Both DynamoDB
- * (ScannedCount vs Count) and MongoDB (totalDocsExamined vs nReturned) give you
- * this directly. Put the numbers in your README.
+ * Document store interface for mobile app query paths and single-table DynamoDB design.
+ * Kept strictly in src/main/java using JDK types only.
  */
-public interface DocumentStore {
+public interface DocumentStore extends AutoCloseable {
 
-    /** Q1: one account's transactions for one month, newest first. */
-    List<NormalizedTxn> forAccountMonth(String accountLast4, YearMonth month);
+    void createTableIfNotExists();
 
-    /** Q2: running totals per category for an account, for its whole history. */
-    Map<Category, BigDecimal> categoryTotals(String accountLast4);
+    /**
+     * Ingests a transaction.
+     * Writes Txn item, updates Category total (ADD total_amount, ADD txn_count), and writes Message pointers atomically.
+     * If the txn already exists: merges message_ids, writes new pointers, and never touches category totals.
+     */
+    void writeTxn(NormalizedTxn txn);
 
-    /** Q3: which transaction, if any, did this message produce? */
-    Optional<NormalizedTxn> byMessageId(String messageId);
+    /**
+     * Reclassifies a transaction's category atomically.
+     * Guarded by condition: category = oldCategory.
+     * Atomically decrements oldCategory total and increments newCategory total.
+     */
+    void updateCategory(String accountLast4, String yearMonth, String sk, Category oldCategory, Category newCategory, BigDecimal amount);
 
-    void save(NormalizedTxn txn);
+    /**
+     * Access pattern Q1: Account transactions for a specific year-month (e.g. "2026-07"), newest first.
+     * Query pk = ACCT#{last4}#{yyyy-MM}, ScanIndexForward=false.
+     */
+    List<NormalizedTxn> queryAccountMonth(String accountLast4, String yearMonth);
+
+    /**
+     * Access pattern Q2: Category totals for an account.
+     * Query pk = ACCT#{last4}, begins_with(sk, 'TOTAL#').
+     */
+    Map<Category, CategoryTotal> queryCategoryTotals(String accountLast4);
+
+    /**
+     * Access pattern Q3: Find transaction given a message id.
+     * Pointer query/lookup (MSG#{messageId}) + GetItem on target txn.
+     */
+    Optional<NormalizedTxn> findByMessageId(String messageId);
+
+    /**
+     * Backward-compatible alias for queryAccountMonth using YearMonth.
+     */
+    default List<NormalizedTxn> forAccountMonth(String accountLast4, java.time.YearMonth month) {
+        return queryAccountMonth(accountLast4, month.toString());
+    }
+
+    /**
+     * Backward-compatible alias for queryCategoryTotals returning amount map.
+     */
+    default Map<Category, BigDecimal> categoryTotals(String accountLast4) {
+        Map<Category, CategoryTotal> totals = queryCategoryTotals(accountLast4);
+        Map<Category, BigDecimal> res = new EnumMap<>(Category.class);
+        totals.forEach((k, v) -> res.put(k, v.totalAmount()));
+        return res;
+    }
+
+    /**
+     * Backward-compatible alias for findByMessageId.
+     */
+    default Optional<NormalizedTxn> byMessageId(String messageId) {
+        return findByMessageId(messageId);
+    }
+
+    /**
+     * Backward-compatible alias for writeTxn.
+     */
+    default void save(NormalizedTxn txn) {
+        writeTxn(txn);
+    }
+
+    record CategoryTotal(Category category, BigDecimal totalAmount, long count) {}
+
+    @Override
+    default void close() {}
 }

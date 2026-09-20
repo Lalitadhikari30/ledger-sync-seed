@@ -5,6 +5,10 @@ import in.simplifymoney.ledgersync.json.Json;
 import in.simplifymoney.ledgersync.model.NormalizedTxn;
 import in.simplifymoney.ledgersync.parse.Parsers;
 import in.simplifymoney.ledgersync.report.Reports;
+import in.simplifymoney.ledgersync.bench.BenchmarkRunner;
+import in.simplifymoney.ledgersync.store.DocumentStore;
+import in.simplifymoney.ledgersync.store.DocumentStoreProvider;
+import in.simplifymoney.ledgersync.store.InMemoryDocumentStore;
 import in.simplifymoney.ledgersync.store.SqlLedgerStore;
 import java.math.BigDecimal;
 import java.nio.file.Files;
@@ -170,6 +174,37 @@ public final class App {
                     if (hasUnexplainedMismatch) {
                         System.exit(1);
                     }
+                }
+            }
+            case "bench" -> {
+                int n = 100_000;
+                for (int i = 1; i < args.length; i++) {
+                    if ("--n".equals(args[i]) && i + 1 < args.length) {
+                        try {
+                            n = Integer.parseInt(args[i + 1]);
+                        } catch (NumberFormatException ignored) {}
+                        i++;
+                    }
+                }
+
+                DocumentStore store = null;
+                String endpoint = System.getenv("DYNAMO_ENDPOINT");
+                if (endpoint != null && !endpoint.isBlank()) {
+                    ServiceLoader<DocumentStoreProvider> loader = ServiceLoader.load(DocumentStoreProvider.class);
+                    for (DocumentStoreProvider provider : loader) {
+                        try {
+                            store = provider.create(endpoint);
+                            System.out.println("[INFO] Connected to DynamoDB at " + endpoint);
+                            break;
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (store == null) {
+                    System.out.println("[INFO] DYNAMO_ENDPOINT not set or unreachable; running benchmark against single-table memory model.");
+                    store = new InMemoryDocumentStore();
+                }
+                try (DocumentStore activeStore = store) {
+                    BenchmarkRunner.run(activeStore, n);
                 }
             }
             default -> {
