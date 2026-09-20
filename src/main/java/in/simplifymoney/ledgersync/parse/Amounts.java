@@ -86,9 +86,20 @@ public final class Amounts {
         return null;
     }
 
-    /** The balance the bank quoted, if it quoted one. */
+    /** The balance the bank quoted, if it quoted one (Avl Bal / Available Balance / BalAvl). */
     public static BigDecimal statedBalance(String body) {
         Matcher m = BALANCE.matcher(body);
+        if (!m.find()) return null;
+        return parseAmount(m.group(1));
+    }
+
+    private static final Pattern LIMIT_PATTERN = Pattern.compile(
+            "Avl\\s*Limit\\s*:?\\s*(?:Rs\\.?|INR)\\s?" + AMOUNT_NUMBER,
+            Pattern.CASE_INSENSITIVE);
+
+    /** The available limit the bank quoted for a card, if it quoted one. */
+    public static BigDecimal statedLimit(String body) {
+        Matcher m = LIMIT_PATTERN.matcher(body);
         if (!m.find()) return null;
         return parseAmount(m.group(1));
     }

@@ -9,11 +9,19 @@ public interface MessageParser {
     boolean supports(RawMessage m);
 
     /**
+     * Read the message and return whether it was parsed or skipped with a reason.
+     */
+    ParseResult parseResult(RawMessage m);
+
+    /**
      * Read the message.
      *
      * Returns empty when the message is not a transaction at all - an OTP, an
      * advert, a balance enquiry. Returning empty is a normal outcome, not an
      * error.
      */
-    Optional<ParsedTxn> parse(RawMessage m);
+    default Optional<ParsedTxn> parse(RawMessage m) {
+        ParseResult r = parseResult(m);
+        return r instanceof ParseResult.Parsed p ? Optional.of(p.txn()) : Optional.empty();
+    }
 }

@@ -9,6 +9,9 @@ import java.time.OffsetDateTime;
  *
  * statedBalance is the account balance the bank quoted in the message, when it
  * quoted one. It may be null.
+ *
+ * isCard indicates whether this is a credit-card transaction (Avl Limit, not Avl Bal).
+ * balanceKind indicates what kind of balance was quoted: BALANCE, LIMIT, or NONE.
  */
 public record ParsedTxn(
         String accountLast4,
@@ -17,5 +20,18 @@ public record ParsedTxn(
         BigDecimal amount,
         String merchant,
         BigDecimal statedBalance,
-        String sourceMessageId) {
+        String sourceMessageId,
+        boolean isCard,
+        BalanceKind balanceKind,
+        String channel) {
+
+    public enum BalanceKind { BALANCE, LIMIT, NONE }
+
+    /** Convenience constructor for backward compatibility. */
+    public ParsedTxn(String accountLast4, OffsetDateTime occurredAt, Direction direction,
+                     BigDecimal amount, String merchant, BigDecimal statedBalance,
+                     String sourceMessageId) {
+        this(accountLast4, occurredAt, direction, amount, merchant, statedBalance,
+                sourceMessageId, false, statedBalance != null ? BalanceKind.BALANCE : BalanceKind.NONE, "sms");
+    }
 }
