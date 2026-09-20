@@ -46,6 +46,10 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
         }
     }
 
+    public Connection connection() {
+        return conn;
+    }
+
     /** Applies every db/migration/V*.sql in filename order. */
     public void migrate(Path migrationDir) {
         try (Statement st = conn.createStatement()) {

@@ -5,6 +5,7 @@ import in.simplifymoney.ledgersync.json.Json;
 import in.simplifymoney.ledgersync.model.NormalizedTxn;
 import in.simplifymoney.ledgersync.parse.Parsers;
 import in.simplifymoney.ledgersync.report.Reports;
+import in.simplifymoney.ledgersync.backfill.BackfillService;
 import in.simplifymoney.ledgersync.bench.BenchmarkRunner;
 import in.simplifymoney.ledgersync.store.DocumentStore;
 import in.simplifymoney.ledgersync.store.DocumentStoreProvider;
@@ -205,6 +206,37 @@ public final class App {
                 }
                 try (DocumentStore activeStore = store) {
                     BenchmarkRunner.run(activeStore, n);
+                }
+            }
+            case "backfill" -> {
+                Path dbFile = DB;
+                for (int i = 1; i < args.length; i++) {
+                    if ("--db".equals(args[i]) && i + 1 < args.length) {
+                        dbFile = Path.of(args[i + 1]);
+                        i++;
+                    }
+                }
+
+                DocumentStore docStore = null;
+                String endpoint = System.getenv("DYNAMO_ENDPOINT");
+                if (endpoint != null && !endpoint.isBlank()) {
+                    ServiceLoader<DocumentStoreProvider> loader = ServiceLoader.load(DocumentStoreProvider.class);
+                    for (DocumentStoreProvider provider : loader) {
+                        try {
+                            docStore = provider.create(endpoint);
+                            System.out.println("[INFO] Connected to DynamoDB at " + endpoint);
+                            break;
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (docStore == null) {
+                    System.out.println("[INFO] DYNAMO_ENDPOINT not set or unreachable; running backfill against single-table memory model.");
+                    docStore = new InMemoryDocumentStore();
+                }
+
+                try (SqlLedgerStore sqlStore = new SqlLedgerStore(dbFile);
+                     DocumentStore activeDocStore = docStore) {
+                    BackfillService.run(sqlStore.connection(), activeDocStore);
                 }
             }
             default -> {
