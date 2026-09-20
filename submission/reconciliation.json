@@ -1,0 +1,37 @@
+{
+  "accounts": {
+    "4821": {
+      "status": "DISCREPANCY",
+      "opening_balance": "48211.40",
+      "ledger_closing_balance": "41126.34",
+      "bank_closing_balance": "41126.34",
+      "discrepancies": [
+        {
+          "account_last4": "4821",
+          "occurred_at": "2026-07-29T17:06:00+05:30",
+          "amount": "7500.00",
+          "direction": "missing_debit",
+          "residual": "-7500.00",
+          "note": "Balance fell 7500.00 more than recorded transactions explain (missing_debit). Bracketing: IRCTC (stated: 36054.05) at 2026-07-29T11:53:00+05:30 and UPI/STATIONERY (stated: 28479.05) at 2026-07-29T17:06:00+05:30."
+        }
+      ]
+    },
+    "9075": {
+      "status": "MATCHED",
+      "opening_balance": "31904.75",
+      "ledger_closing_balance": "51210.63",
+      "bank_closing_balance": "51210.63",
+      "discrepancies": []
+    }
+  },
+  "discrepancies": [
+    {
+      "account_last4": "4821",
+      "occurred_at": "2026-07-29T17:06:00+05:30",
+      "amount": "7500.00",
+      "direction": "missing_debit",
+      "residual": "-7500.00",
+      "note": "Balance fell 7500.00 more than recorded transactions explain (missing_debit). Bracketing: IRCTC (stated: 36054.05) at 2026-07-29T11:53:00+05:30 and UPI/STATIONERY (stated: 28479.05) at 2026-07-29T17:06:00+05:30."
+    }
+  ]
+}
