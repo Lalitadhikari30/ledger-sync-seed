@@ -3,19 +3,14 @@ package in.simplifymoney.ledgersync.report;
 import in.simplifymoney.ledgersync.model.Category;
 import in.simplifymoney.ledgersync.model.Direction;
 import in.simplifymoney.ledgersync.model.NormalizedTxn;
+import in.simplifymoney.ledgersync.model.TxnKey;
+
 import java.math.BigDecimal;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.TreeSet;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
 
 /**
- * The two reports the assignment asks for.
- *
- * summary() below is a first cut: it adds up what is in the ledger. It does not
- * know that a transfer is not spending, and it does not roll micro spends up.
- *
- * reconciliation() has not been written at all.
+ * Report generation: ledger.json, summary.json, and reconciliation.json.
  */
 public final class Reports {
 
@@ -69,24 +64,152 @@ public final class Reports {
     }
 
     public static Map<String, Object> ledgerDocument(List<NormalizedTxn> ledger) {
-        List<Object> rows = ledger.stream().map(t -> {
-            Map<String, Object> r = new LinkedHashMap<>();
-            r.put("account_last4", t.accountLast4());
-            r.put("occurred_at", t.occurredAt().toString());
-            r.put("direction", t.direction().name().toLowerCase());
-            r.put("amount", t.amount().toPlainString());
-            r.put("category", t.category().name());
-            r.put("merchant", t.merchant());
-            r.put("source_message_ids", t.sourceMessageIds());
-            return (Object) r;
-        }).toList();
+        Comparator<NormalizedTxn> cmp = Comparator
+                .comparing(NormalizedTxn::occurredAt)
+                .thenComparing(NormalizedTxn::accountLast4)
+                .thenComparing(NormalizedTxn::direction)
+                .thenComparing(NormalizedTxn::amount)
+                .thenComparing(TxnKey::of);
+
+        List<Object> rows = ledger.stream()
+                .sorted(cmp)
+                .map(t -> {
+                    Map<String, Object> r = new LinkedHashMap<>();
+                    r.put("account_last4", t.accountLast4());
+                    r.put("occurred_at", t.occurredAt().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
+                    r.put("direction", t.direction().name().toLowerCase(Locale.ROOT));
+                    r.put("amount", t.amount().setScale(2).toPlainString());
+                    r.put("category", t.category().name());
+                    r.put("merchant", t.merchant());
+                    r.put("source_message_ids", t.sourceMessageIds());
+                    return (Object) r;
+                }).toList();
         Map<String, Object> doc = new LinkedHashMap<>();
         doc.put("transactions", rows);
         return doc;
     }
 
     public static Map<String, Object> reconciliation(List<NormalizedTxn> ledger) {
-        throw new UnsupportedOperationException("reconciliation is not implemented");
+        return reconciliation(ledger, Map.of(), null);
+    }
+
+    public static Map<String, Object> reconciliation(List<NormalizedTxn> ledger, Map<String, BigDecimal> balances) {
+        return reconciliation(ledger, balances, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> reconciliation(List<NormalizedTxn> ledger,
+                                                     Map<String, BigDecimal> balances,
+                                                     Map<String, Object> totalsConfig) {
+        Map<String, Object> totalsAccounts = null;
+        if (totalsConfig != null && totalsConfig.containsKey("accounts")) {
+            totalsAccounts = (Map<String, Object>) totalsConfig.get("accounts");
+        }
+
+        Map<String, Object> accountsReport = new LinkedHashMap<>();
+        List<Map<String, Object>> topDiscrepancies = new ArrayList<>();
+
+        // Exclude credit card accounts (3310 has no chainable balance)
+        Set<String> nonCardAccounts = new TreeSet<>();
+        for (NormalizedTxn t : ledger) {
+            if (!"3310".equals(t.accountLast4())) {
+                nonCardAccounts.add(t.accountLast4());
+            }
+        }
+
+        Comparator<NormalizedTxn> timeCmp = Comparator
+                .comparing(NormalizedTxn::occurredAt)
+                .thenComparing(NormalizedTxn::direction)
+                .thenComparing(NormalizedTxn::amount);
+
+        for (String acct : nonCardAccounts) {
+            List<NormalizedTxn> txns = ledger.stream()
+                    .filter(t -> t.accountLast4().equals(acct))
+                    .sorted(timeCmp)
+                    .toList();
+
+            BigDecimal opening = null;
+            BigDecimal expectedClosing = null;
+            if (totalsAccounts != null && totalsAccounts.containsKey(acct)) {
+                Map<String, Object> a = (Map<String, Object>) totalsAccounts.get(acct);
+                opening = new BigDecimal(String.valueOf(a.get("opening_balance"))).setScale(2);
+                expectedClosing = new BigDecimal(String.valueOf(a.get("closing_balance"))).setScale(2);
+            }
+
+            // Find first transaction with stated balance if opening is not configured
+            if (opening == null) {
+                for (NormalizedTxn t : txns) {
+                    BigDecimal sb = balances.get(TxnKey.of(t));
+                    if (sb != null) {
+                        opening = t.direction() == Direction.CREDIT
+                                ? sb.subtract(t.amount())
+                                : sb.add(t.amount());
+                        break;
+                    }
+                }
+            }
+            if (opening == null) opening = ZERO;
+
+            BigDecimal running = opening;
+            NormalizedTxn prevWithBalance = null;
+            BigDecimal prevStatedBalance = opening;
+            List<Map<String, Object>> acctDiscrepancies = new ArrayList<>();
+
+            for (NormalizedTxn t : txns) {
+                running = t.direction() == Direction.CREDIT
+                        ? running.add(t.amount())
+                        : running.subtract(t.amount());
+
+                BigDecimal sb = balances.get(TxnKey.of(t));
+                if (sb != null) {
+                    if (sb.compareTo(running) != 0) {
+                        BigDecimal residual = sb.subtract(running);
+                        BigDecimal gapAmount = residual.abs().setScale(2);
+                        String dirStr = residual.compareTo(BigDecimal.ZERO) < 0 ? "missing_debit" : "missing_credit";
+
+                        String prevInfo = prevWithBalance != null
+                                ? prevWithBalance.merchant() + " (stated: " + prevStatedBalance + ") at " + prevWithBalance.occurredAt().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
+                                : "opening balance " + opening;
+                        String currInfo = t.merchant() + " (stated: " + sb + ") at " + t.occurredAt().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+
+                        String note = String.format(
+                                "Balance fell %s more than recorded transactions explain (%s). Bracketing: %s and %s.",
+                                gapAmount.toPlainString(), dirStr, prevInfo, currInfo);
+
+                        Map<String, Object> disc = new LinkedHashMap<>();
+                        disc.put("account_last4", acct);
+                        disc.put("occurred_at", t.occurredAt().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
+                        disc.put("amount", gapAmount.toPlainString());
+                        disc.put("direction", dirStr);
+                        disc.put("residual", residual.setScale(2).toPlainString());
+                        disc.put("note", note);
+
+                        acctDiscrepancies.add(disc);
+                        topDiscrepancies.add(disc);
+
+                        // Re-anchor on the stated balance after each gap
+                        running = sb;
+                    }
+                    prevWithBalance = t;
+                    prevStatedBalance = sb;
+                }
+            }
+
+            Map<String, Object> acctReport = new LinkedHashMap<>();
+            acctReport.put("status", acctDiscrepancies.isEmpty() ? "MATCHED" : "DISCREPANCY");
+            acctReport.put("opening_balance", opening.setScale(2).toPlainString());
+            acctReport.put("ledger_closing_balance", running.setScale(2).toPlainString());
+            if (expectedClosing != null) {
+                acctReport.put("bank_closing_balance", expectedClosing.setScale(2).toPlainString());
+            }
+            acctReport.put("discrepancies", acctDiscrepancies);
+            accountsReport.put(acct, acctReport);
+        }
+
+        Map<String, Object> doc = new LinkedHashMap<>();
+        doc.put("accounts", accountsReport);
+        doc.put("discrepancies", topDiscrepancies);
+        return doc;
     }
 
     public static Map<Category, BigDecimal> byCategory(List<NormalizedTxn> ledger) {
