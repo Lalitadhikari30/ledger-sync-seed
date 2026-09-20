@@ -50,52 +50,60 @@ public final class IciciSmsParser implements MessageParser {
             return new ParseResult.Skipped("UNKNOWN_SENDER");
         }
 
-        if (PROMO.matcher(m.body()).find()) {
-            return new ParseResult.Skipped("PROMO");
+        if (m.body() == null || m.body().isBlank()) {
+            return new ParseResult.Skipped("MALFORMED");
         }
 
-        Matcher v1 = V1.matcher(m.body());
-        if (v1.find()) {
-            BigDecimal amount = Amounts.parseAmount(v1.group("amt"));
-            OffsetDateTime at = Dates.ist(v1.group("when"));
-            if (amount != null && at != null) {
-                Direction d = "debited".equalsIgnoreCase(v1.group("dir")) ? Direction.DEBIT : Direction.CREDIT;
-                BigDecimal balance = Amounts.statedBalance(m.body());
-                return new ParseResult.Parsed(new ParsedTxn(
-                        v1.group("acct"),
-                        at,
-                        d,
-                        amount,
-                        v1.group("merchant").trim(),
-                        balance,
-                        m.messageId(),
-                        false,
-                        balance != null ? ParsedTxn.BalanceKind.BALANCE : ParsedTxn.BalanceKind.NONE,
-                        "sms"));
+        try {
+            if (PROMO.matcher(m.body()).find()) {
+                return new ParseResult.Skipped("PROMO");
             }
-        }
 
-        Matcher v2 = V2.matcher(m.body());
-        if (v2.find()) {
-            BigDecimal amount = Amounts.parseAmount(v2.group("amt"));
-            OffsetDateTime at = Dates.ist(v2.group("when"));
-            if (amount != null && at != null) {
-                Direction d = "Dr".equalsIgnoreCase(v2.group("dir")) ? Direction.DEBIT : Direction.CREDIT;
-                BigDecimal balance = Amounts.statedBalance(m.body());
-                return new ParseResult.Parsed(new ParsedTxn(
-                        v2.group("acct"),
-                        at,
-                        d,
-                        amount,
-                        v2.group("merchant").trim(),
-                        balance,
-                        m.messageId(),
-                        false,
-                        balance != null ? ParsedTxn.BalanceKind.BALANCE : ParsedTxn.BalanceKind.NONE,
-                        "sms"));
+            Matcher v1 = V1.matcher(m.body());
+            if (v1.find()) {
+                BigDecimal amount = Amounts.parseAmount(v1.group("amt"));
+                OffsetDateTime at = Dates.ist(v1.group("when"));
+                if (amount != null && at != null) {
+                    Direction d = "debited".equalsIgnoreCase(v1.group("dir")) ? Direction.DEBIT : Direction.CREDIT;
+                    BigDecimal balance = Amounts.statedBalance(m.body());
+                    return new ParseResult.Parsed(new ParsedTxn(
+                            v1.group("acct"),
+                            at,
+                            d,
+                            amount,
+                            v1.group("merchant").trim(),
+                            balance,
+                            m.messageId(),
+                            false,
+                            balance != null ? ParsedTxn.BalanceKind.BALANCE : ParsedTxn.BalanceKind.NONE,
+                            "sms"));
+                }
             }
-        }
 
-        return new ParseResult.Skipped("NO_TEMPLATE");
+            Matcher v2 = V2.matcher(m.body());
+            if (v2.find()) {
+                BigDecimal amount = Amounts.parseAmount(v2.group("amt"));
+                OffsetDateTime at = Dates.ist(v2.group("when"));
+                if (amount != null && at != null) {
+                    Direction d = "Dr".equalsIgnoreCase(v2.group("dir")) ? Direction.DEBIT : Direction.CREDIT;
+                    BigDecimal balance = Amounts.statedBalance(m.body());
+                    return new ParseResult.Parsed(new ParsedTxn(
+                            v2.group("acct"),
+                            at,
+                            d,
+                            amount,
+                            v2.group("merchant").trim(),
+                            balance,
+                            m.messageId(),
+                            false,
+                            balance != null ? ParsedTxn.BalanceKind.BALANCE : ParsedTxn.BalanceKind.NONE,
+                            "sms"));
+                }
+            }
+
+            return new ParseResult.Skipped("NO_TEMPLATE");
+        } catch (Exception e) {
+            return new ParseResult.Skipped("MALFORMED");
+        }
     }
 }

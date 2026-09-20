@@ -10,18 +10,6 @@ import java.util.regex.Pattern;
  *
  * Handles the prefixes we see in practice — "Rs.", "Rs ", "INR " — and strips
  * the thousands separators before handing back a BigDecimal (scale 2).
- *
- * FIXED: the original AMOUNT pattern required exactly two decimal digits
- * ([0-9,]+\.[0-9]{2}), so "Rs.5" or "INR 18,000" did not match.
- * Amounts.first() would then scan forward and return the first .dd figure
- * it found — the stated balance. This was the root cause of INC-2026-09-11.
- *
- * The new design:
- * 1. Each parser template captures the amount in a named group.
- * 2. parseAmount() converts a raw captured string like "5" or "18,000" or
- *    "2,499.50" to BigDecimal scale 2.
- * 3. first() is kept but made safe: it skips matches that are preceded by
- *    balance labels (Avl Bal, Available Balance, BalAvl, Avl Limit).
  */
 public final class Amounts {
 
@@ -46,37 +34,30 @@ public final class Amounts {
 
     /**
      * Parse a raw amount string already extracted by a template's capture group.
-     * Accepts: "5", "20", "18,000", "2,499.50", "45,000.", "99.99", "15"
-     *
-     * Handles the trailing-full-stop trap in emails: "INR 45,000." where the
-     * dot is sentence punctuation, not a decimal point.
+     * Accepts: "0", "0.00", "5", "20", "18,000", "1,00,000.00", "2,499.50", "45,000.", "99.99", "15"
      */
     public static BigDecimal parseAmount(String raw) {
         if (raw == null || raw.isEmpty()) return null;
-        String s = raw.replace(",", "").trim();
+        String s = raw.replaceAll("(?i)(?:Rs\\.?|INR)", "").replace(",", "").trim();
         // Trailing dot with no decimal digits = sentence punctuation, not decimal
         if (s.endsWith(".") && !s.contains(".0") && s.indexOf('.') == s.length() - 1) {
             s = s.substring(0, s.length() - 1);
         }
         try {
-            return new BigDecimal(s).setScale(2, RoundingMode.UNNECESSARY);
-        } catch (ArithmeticException e) {
-            // scale > 2 should not happen with valid bank amounts, but be safe
             return new BigDecimal(s).setScale(2, RoundingMode.HALF_UP);
+        } catch (Exception e) {
+            return null;
         }
     }
 
     /**
      * The transaction amount: the first rupee figure in the message that is NOT
      * preceded by a balance label.
-     *
-     * Kept for backward compatibility but should be avoided in favor of
-     * per-template capture groups which are safer.
      */
     public static BigDecimal first(String body) {
+        if (body == null) return null;
         Matcher m = AMOUNT_WITH_PREFIX.matcher(body);
         while (m.find()) {
-            // Check if this match is preceded by a balance label
             String before = body.substring(0, m.start());
             if (BALANCE_LABEL.matcher(before).find()) {
                 continue; // skip — this is a balance, not the transaction amount
@@ -88,6 +69,7 @@ public final class Amounts {
 
     /** The balance the bank quoted, if it quoted one (Avl Bal / Available Balance / BalAvl). */
     public static BigDecimal statedBalance(String body) {
+        if (body == null) return null;
         Matcher m = BALANCE.matcher(body);
         if (!m.find()) return null;
         return parseAmount(m.group(1));
@@ -99,6 +81,7 @@ public final class Amounts {
 
     /** The available limit the bank quoted for a card, if it quoted one. */
     public static BigDecimal statedLimit(String body) {
+        if (body == null) return null;
         Matcher m = LIMIT_PATTERN.matcher(body);
         if (!m.find()) return null;
         return parseAmount(m.group(1));

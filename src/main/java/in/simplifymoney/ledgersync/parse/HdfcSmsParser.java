@@ -69,9 +69,14 @@ public final class HdfcSmsParser implements MessageParser {
         }
 
         String body = m.body();
-        if (OTP.matcher(body).find()) return new ParseResult.Skipped("OTP");
-        if (BALANCE_ENQUIRY.matcher(body).find()) return new ParseResult.Skipped("BALANCE_ENQUIRY");
-        if (FUTURE_MANDATE.matcher(body).find()) return new ParseResult.Skipped("FUTURE_MANDATE");
+        if (body == null || body.isBlank()) {
+            return new ParseResult.Skipped("MALFORMED");
+        }
+
+        try {
+            if (OTP.matcher(body).find()) return new ParseResult.Skipped("OTP");
+            if (BALANCE_ENQUIRY.matcher(body).find()) return new ParseResult.Skipped("BALANCE_ENQUIRY");
+            if (FUTURE_MANDATE.matcher(body).find()) return new ParseResult.Skipped("FUTURE_MANDATE");
 
         Matcher v1 = V1.matcher(body);
         if (v1.find()) {
@@ -104,6 +109,9 @@ public final class HdfcSmsParser implements MessageParser {
         }
 
         return new ParseResult.Skipped("NO_TEMPLATE");
+        } catch (Exception e) {
+            return new ParseResult.Skipped("MALFORMED");
+        }
     }
 
     private Optional<ParsedTxn> build(RawMessage m, String acct, String when,

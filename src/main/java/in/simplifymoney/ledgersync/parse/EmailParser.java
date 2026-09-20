@@ -55,41 +55,49 @@ public final class EmailParser implements MessageParser {
             return new ParseResult.Skipped("UNKNOWN_SENDER");
         }
 
-        OffsetDateTime occurredAt = Dates.emailDate(m.body());
-        if (occurredAt == null) {
-            return new ParseResult.Skipped("NO_TEMPLATE");
+        if (m.body() == null || m.body().isBlank()) {
+            return new ParseResult.Skipped("MALFORMED");
         }
 
-        Matcher txnMatcher = TXN_LINE.matcher(m.body());
-        if (!txnMatcher.find()) {
-            return new ParseResult.Skipped("NO_TEMPLATE");
+        try {
+            OffsetDateTime occurredAt = Dates.emailDate(m.body());
+            if (occurredAt == null) {
+                return new ParseResult.Skipped("NO_TEMPLATE");
+            }
+
+            Matcher txnMatcher = TXN_LINE.matcher(m.body());
+            if (!txnMatcher.find()) {
+                return new ParseResult.Skipped("NO_TEMPLATE");
+            }
+
+            Matcher merchantMatcher = MERCHANT_LINE.matcher(m.body());
+            if (!merchantMatcher.find()) {
+                return new ParseResult.Skipped("NO_TEMPLATE");
+            }
+
+            String acct = txnMatcher.group("acct");
+            Direction dir = "debited".equalsIgnoreCase(txnMatcher.group("dir"))
+                    ? Direction.DEBIT : Direction.CREDIT;
+            BigDecimal amount = Amounts.parseAmount(txnMatcher.group("amt"));
+            String merchant = merchantMatcher.group("merchant").trim();
+
+            if (amount == null) {
+                return new ParseResult.Skipped("NO_TEMPLATE");
+            }
+
+            return new ParseResult.Parsed(new ParsedTxn(
+                    acct,
+                    occurredAt,
+                    dir,
+                    amount,
+                    merchant,
+                    null,
+                    m.messageId(),
+                    false,
+                    ParsedTxn.BalanceKind.NONE,
+                    "email"));
+        } catch (Exception e) {
+            return new ParseResult.Skipped("MALFORMED");
         }
-
-        Matcher merchantMatcher = MERCHANT_LINE.matcher(m.body());
-        if (!merchantMatcher.find()) {
-            return new ParseResult.Skipped("NO_TEMPLATE");
-        }
-
-        String acct = txnMatcher.group("acct");
-        Direction dir = "debited".equalsIgnoreCase(txnMatcher.group("dir"))
-                ? Direction.DEBIT : Direction.CREDIT;
-        BigDecimal amount = Amounts.parseAmount(txnMatcher.group("amt"));
-        String merchant = merchantMatcher.group("merchant").trim();
-
-        if (amount == null) {
-            return new ParseResult.Skipped("NO_TEMPLATE");
-        }
-
-        return new ParseResult.Parsed(new ParsedTxn(
-                acct,
-                occurredAt,
-                dir,
-                amount,
-                merchant,
-                null,
-                m.messageId(),
-                false,
-                ParsedTxn.BalanceKind.NONE,
-                "email"));
     }
 }

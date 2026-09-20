@@ -25,15 +25,22 @@ public final class Parsers {
     }
 
     public ParseResult parseResult(RawMessage m) {
+        if (m == null || m.body() == null || m.sender() == null) {
+            return new ParseResult.Skipped("MALFORMED");
+        }
         if (!ALLOWED_SENDERS.contains(m.sender())) {
             return new ParseResult.Skipped("UNKNOWN_SENDER");
         }
         for (MessageParser p : parsers) {
-            if (p.supports(m)) {
-                return p.parseResult(m);
+            try {
+                if (p.supports(m)) {
+                    return p.parseResult(m);
+                }
+            } catch (Exception e) {
+                return new ParseResult.Skipped("MALFORMED");
             }
         }
-        return new ParseResult.Skipped("UNKNOWN_SENDER");
+        return new ParseResult.Skipped("NO_TEMPLATE");
     }
 
     public Optional<ParsedTxn> parse(RawMessage m) {

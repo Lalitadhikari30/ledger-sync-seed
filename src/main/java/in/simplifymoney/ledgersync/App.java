@@ -1,5 +1,6 @@
 package in.simplifymoney.ledgersync;
 
+import in.simplifymoney.ledgersync.trace.TraceService;
 import in.simplifymoney.ledgersync.consistency.ConsistencyChecker;
 import in.simplifymoney.ledgersync.ingest.IngestService;
 import in.simplifymoney.ledgersync.json.Json;
@@ -278,6 +279,43 @@ public final class App {
                     if (!report.consistent()) {
                         System.exit(1);
                     }
+                }
+            }
+            case "trace" -> {
+                if (args.length < 2) {
+                    System.err.println("usage: trace <message_id> [--corpus <corpus.jsonl>]");
+                    System.exit(2);
+                }
+                String messageId = args[1];
+                Path corpusPath = Path.of("fixtures", "corpus-a.jsonl");
+                for (int i = 2; i < args.length; i++) {
+                    if ("--corpus".equals(args[i]) && i + 1 < args.length) {
+                        corpusPath = Path.of(args[i + 1]);
+                        i++;
+                    }
+                }
+
+                DocumentStore docStore = null;
+                String endpoint = System.getenv("DYNAMO_ENDPOINT");
+                if (endpoint != null && !endpoint.isBlank()) {
+                    ServiceLoader<DocumentStoreProvider> loader = ServiceLoader.load(DocumentStoreProvider.class);
+                    for (DocumentStoreProvider provider : loader) {
+                        try {
+                            docStore = provider.create(endpoint);
+                            break;
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (docStore == null) {
+                    docStore = new InMemoryDocumentStore();
+                    try (SqlLedgerStore sqlStore = new SqlLedgerStore(DB)) {
+                        BackfillService.run(sqlStore.connection(), docStore);
+                    }
+                }
+
+                try (SqlLedgerStore sqlStore = new SqlLedgerStore(DB);
+                     DocumentStore activeDocStore = docStore) {
+                    TraceService.trace(messageId, corpusPath, sqlStore, activeDocStore);
                 }
             }
             default -> {
