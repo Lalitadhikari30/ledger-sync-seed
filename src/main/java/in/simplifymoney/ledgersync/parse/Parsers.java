@@ -3,24 +3,40 @@ package in.simplifymoney.ledgersync.parse;
 import in.simplifymoney.ledgersync.model.RawMessage;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
-/** Picks the parser for a message. Add yours here. */
+/** Picks the parser for a message. */
 public final class Parsers {
+
+    public static final Set<String> ALLOWED_SENDERS = Set.of(
+            "AD-HDFCBK-S",
+            "VM-ICICIB-T",
+            "alerts@hdfcbank.net",
+            "alerts@icicibank.com");
 
     private final List<MessageParser> parsers;
 
     public Parsers() {
-        this(List.of(new HdfcSmsParser(), new IciciSmsParser()));
+        this(List.of(new HdfcSmsParser(), new IciciSmsParser(), new EmailParser()));
     }
 
     public Parsers(List<MessageParser> parsers) {
         this.parsers = List.copyOf(parsers);
     }
 
-    public Optional<ParsedTxn> parse(RawMessage m) {
-        for (MessageParser p : parsers) {
-            if (p.supports(m)) return p.parse(m);
+    public ParseResult parseResult(RawMessage m) {
+        if (!ALLOWED_SENDERS.contains(m.sender())) {
+            return new ParseResult.Skipped("UNKNOWN_SENDER");
         }
-        return Optional.empty();
+        for (MessageParser p : parsers) {
+            if (p.supports(m)) {
+                return p.parseResult(m);
+            }
+        }
+        return new ParseResult.Skipped("UNKNOWN_SENDER");
+    }
+
+    public Optional<ParsedTxn> parse(RawMessage m) {
+        return parseResult(m).toOptional();
     }
 }

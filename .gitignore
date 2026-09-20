@@ -7,3 +7,6 @@ submission/tmp/
 .idea/
 *.iml
 .DS_Store
+
+__pycache__/
+*.pyc
