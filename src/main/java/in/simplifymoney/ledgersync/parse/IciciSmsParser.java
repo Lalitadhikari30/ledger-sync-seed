@@ -11,11 +11,13 @@ import java.util.regex.Pattern;
 /**
  * ICICI Bank SMS.
  *
- * Two formats:
- * V1: "Dear Customer, Acct XX9075 is debited with INR 2,750 on dd/MM/yyyy HH:mm. Info: MERCHANT. Avl Bal Rs.N"
- * V2: "ICICI Bank Acct XX9075 Dr INR 5 on dd-MMM-yyyy HH:mm; MERCHANT ref no NNNN. BalAvl Rs N"
+ * SENDER: VM-ICICIB-T
  *
- * Amount is captured per-template to avoid INC-2026-09-11.
+ * Two transaction formats:
+ * V1: "Dear Customer, Acct XX9075 is debited with INR 2,750 on 07/07/2026 16:48. Info: APOLLO PHARMACY. Avl Bal Rs.54,797.58 -ICICI Bank"
+ * V2: "ICICI Bank Acct XX9075 Dr INR 5 on 23-Jul-2026 18:41; UPI/BARBER ref no 154245459403. BalAvl Rs 52,841.30"
+ *
+ * Non-transaction: promos ("Get a pre-approved Personal Loan...")
  */
 public final class IciciSmsParser implements MessageParser {
 
@@ -26,13 +28,16 @@ public final class IciciSmsParser implements MessageParser {
 
     private static final Pattern V1 = Pattern.compile(
             "Acct XX(?<acct>\\d{4}) is (?<dir>debited|credited) with " + AMT + " "
-                    + "on (?<when>\\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2})\\. "
+                    + "on (?<when>\\d{2}/\\d{2}/\\d{4} \\d{2}:\\d{2})\\.\\s*"
                     + "Info: (?<merchant>[^.]+)\\.");
 
     private static final Pattern V2 = Pattern.compile(
             "ICICI Bank Acct XX(?<acct>\\d{4}) (?<dir>Dr|Cr) " + AMT + " "
-                    + "on (?<when>\\d{2}-\\w{3,4}-\\d{4} \\d{2}:\\d{2}); "
-                    + "(?<merchant>.+?) ref no");
+                    + "on (?<when>\\d{2}-\\w{3,4}-\\d{4} \\d{2}:\\d{2});\\s*"
+                    + "(?<merchant>.+?)\\s+ref no");
+
+    private static final Pattern PROMO = Pattern.compile(
+            "pre-approved|Personal Loan|Click to know more", Pattern.CASE_INSENSITIVE);
 
     @Override
     public boolean supports(RawMessage m) {
@@ -40,31 +45,57 @@ public final class IciciSmsParser implements MessageParser {
     }
 
     @Override
-    public Optional<ParsedTxn> parse(RawMessage m) {
+    public ParseResult parseResult(RawMessage m) {
+        if (!supports(m)) {
+            return new ParseResult.Skipped("UNKNOWN_SENDER");
+        }
+
+        if (PROMO.matcher(m.body()).find()) {
+            return new ParseResult.Skipped("PROMO");
+        }
+
         Matcher v1 = V1.matcher(m.body());
         if (v1.find()) {
             BigDecimal amount = Amounts.parseAmount(v1.group("amt"));
             OffsetDateTime at = Dates.ist(v1.group("when"));
-            if (amount == null || at == null) return Optional.empty();
-
-            Direction d = "debited".equals(v1.group("dir")) ? Direction.DEBIT : Direction.CREDIT;
-            return Optional.of(new ParsedTxn(v1.group("acct"), at, d, amount,
-                    v1.group("merchant").trim(), Amounts.statedBalance(m.body()),
-                    m.messageId()));
+            if (amount != null && at != null) {
+                Direction d = "debited".equalsIgnoreCase(v1.group("dir")) ? Direction.DEBIT : Direction.CREDIT;
+                BigDecimal balance = Amounts.statedBalance(m.body());
+                return new ParseResult.Parsed(new ParsedTxn(
+                        v1.group("acct"),
+                        at,
+                        d,
+                        amount,
+                        v1.group("merchant").trim(),
+                        balance,
+                        m.messageId(),
+                        false,
+                        balance != null ? ParsedTxn.BalanceKind.BALANCE : ParsedTxn.BalanceKind.NONE,
+                        "sms"));
+            }
         }
 
         Matcher v2 = V2.matcher(m.body());
         if (v2.find()) {
             BigDecimal amount = Amounts.parseAmount(v2.group("amt"));
             OffsetDateTime at = Dates.ist(v2.group("when"));
-            if (amount == null || at == null) return Optional.empty();
-
-            Direction d = "Dr".equals(v2.group("dir")) ? Direction.DEBIT : Direction.CREDIT;
-            return Optional.of(new ParsedTxn(v2.group("acct"), at, d, amount,
-                    v2.group("merchant").trim(), Amounts.statedBalance(m.body()),
-                    m.messageId()));
+            if (amount != null && at != null) {
+                Direction d = "Dr".equalsIgnoreCase(v2.group("dir")) ? Direction.DEBIT : Direction.CREDIT;
+                BigDecimal balance = Amounts.statedBalance(m.body());
+                return new ParseResult.Parsed(new ParsedTxn(
+                        v2.group("acct"),
+                        at,
+                        d,
+                        amount,
+                        v2.group("merchant").trim(),
+                        balance,
+                        m.messageId(),
+                        false,
+                        balance != null ? ParsedTxn.BalanceKind.BALANCE : ParsedTxn.BalanceKind.NONE,
+                        "sms"));
+            }
         }
 
-        return Optional.empty();
+        return new ParseResult.Skipped("NO_TEMPLATE");
     }
 }
