@@ -50,6 +50,21 @@ public interface DocumentStore extends AutoCloseable {
     Optional<NormalizedTxn> findByMessageId(String messageId);
 
     /**
+     * Reads all transaction documents across the store (used for backfill verification & consistency check).
+     */
+    List<NormalizedTxn> allTxns();
+
+    /**
+     * Directly updates a category total item (used for self-healing / repair).
+     */
+    void setCategoryTotal(String accountLast4, Category category, BigDecimal totalAmount, long count);
+
+    /**
+     * Writes or repairs a message pointer item pointing to the specified transaction.
+     */
+    void writePointer(String messageId, NormalizedTxn txn);
+
+    /**
      * Backward-compatible alias for queryAccountMonth using YearMonth.
      */
     default List<NormalizedTxn> forAccountMonth(String accountLast4, java.time.YearMonth month) {

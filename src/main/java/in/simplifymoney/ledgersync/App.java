@@ -1,5 +1,6 @@
 package in.simplifymoney.ledgersync;
 
+import in.simplifymoney.ledgersync.consistency.ConsistencyChecker;
 import in.simplifymoney.ledgersync.ingest.IngestService;
 import in.simplifymoney.ledgersync.json.Json;
 import in.simplifymoney.ledgersync.model.NormalizedTxn;
@@ -237,6 +238,46 @@ public final class App {
                 try (SqlLedgerStore sqlStore = new SqlLedgerStore(dbFile);
                      DocumentStore activeDocStore = docStore) {
                     BackfillService.run(sqlStore.connection(), activeDocStore);
+                }
+            }
+            case "check-consistency" -> {
+                Path dbFile = DB;
+                boolean repair = false;
+                for (int i = 1; i < args.length; i++) {
+                    if ("--db".equals(args[i]) && i + 1 < args.length) {
+                        dbFile = Path.of(args[i + 1]);
+                        i++;
+                    } else if ("--repair".equals(args[i])) {
+                        repair = true;
+                    }
+                }
+
+                DocumentStore docStore = null;
+                String endpoint = System.getenv("DYNAMO_ENDPOINT");
+                if (endpoint != null && !endpoint.isBlank()) {
+                    ServiceLoader<DocumentStoreProvider> loader = ServiceLoader.load(DocumentStoreProvider.class);
+                    for (DocumentStoreProvider provider : loader) {
+                        try {
+                            docStore = provider.create(endpoint);
+                            System.out.println("[INFO] Connected to DynamoDB at " + endpoint);
+                            break;
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (docStore == null) {
+                    System.out.println("[INFO] DYNAMO_ENDPOINT not set or unreachable; running consistency check against single-table memory model.");
+                    docStore = new InMemoryDocumentStore();
+                    try (SqlLedgerStore sqlStore = new SqlLedgerStore(dbFile)) {
+                        BackfillService.run(sqlStore.connection(), docStore);
+                    }
+                }
+
+                try (SqlLedgerStore sqlStore = new SqlLedgerStore(dbFile);
+                     DocumentStore activeDocStore = docStore) {
+                    var report = ConsistencyChecker.check(sqlStore, activeDocStore, repair);
+                    if (!report.consistent()) {
+                        System.exit(1);
+                    }
                 }
             }
             default -> {

@@ -252,6 +252,86 @@ public class InMemoryDocumentStore implements DocumentStore {
         return Optional.of(toTxn(txnItem));
     }
 
+    @Override
+    public List<NormalizedTxn> allTxns() {
+        List<NormalizedTxn> list = new ArrayList<>();
+        for (Map.Entry<String, Map<String, Map<String, Object>>> e : table.entrySet()) {
+            if (e.getKey().startsWith("ACCT#") && e.getKey().chars().filter(ch -> ch == '#').count() == 2) {
+                for (Map<String, Object> item : e.getValue().values()) {
+                    if ("TXN".equals(item.get("item_type"))) {
+                        list.add(toTxn(item));
+                    }
+                }
+            }
+        }
+        return list;
+    }
+
+    @Override
+    public void setCategoryTotal(String accountLast4, Category category, BigDecimal totalAmount, long count) {
+        lock.lock();
+        try {
+            String cpk = categoryTotalPk(accountLast4);
+            String csk = categoryTotalSk(category);
+            Map<String, Object> tot = new LinkedHashMap<>();
+            tot.put("pk", cpk);
+            tot.put("sk", csk);
+            tot.put("total_amount", totalAmount);
+            tot.put("txn_count", count);
+            tot.put("last_updated", OffsetDateTime.now(ZoneOffset.UTC).toString());
+            tot.put("item_type", "CATEGORY_TOTAL");
+            putItem(cpk, csk, tot);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public void writePointer(String messageId, NormalizedTxn txn) {
+        String tpk = txnPk(txn.accountLast4(), txn.occurredAt());
+        String tsk = txnSk(txn);
+        Map<String, Object> ptr = new LinkedHashMap<>();
+        ptr.put("pk", pointerPk(messageId));
+        ptr.put("sk", pointerSk());
+        ptr.put("target_pk", tpk);
+        ptr.put("target_sk", tsk);
+        ptr.put("item_type", "POINTER");
+        putItem(pointerPk(messageId), pointerSk(), ptr);
+    }
+
+    // Tampering helpers for tests
+    public void deletePointer(String messageId) {
+        String ppk = pointerPk(messageId);
+        table.remove(ppk);
+    }
+
+    public void dropTxn(NormalizedTxn txn) {
+        String tpk = txnPk(txn.accountLast4(), txn.occurredAt());
+        String tsk = txnSk(txn);
+        Map<String, Map<String, Object>> part = table.get(tpk);
+        if (part != null) {
+            part.remove(tsk);
+        }
+    }
+
+    public void tamperCategoryTotal(String accountLast4, Category category, BigDecimal badAmount) {
+        String cpk = categoryTotalPk(accountLast4);
+        String csk = categoryTotalSk(category);
+        Map<String, Object> tot = getItem(cpk, csk);
+        if (tot != null) {
+            tot.put("total_amount", badAmount);
+        }
+    }
+
+    public void tamperTxnCategory(NormalizedTxn txn, Category badCategory) {
+        String tpk = txnPk(txn.accountLast4(), txn.occurredAt());
+        String tsk = txnSk(txn);
+        Map<String, Object> item = getItem(tpk, tsk);
+        if (item != null) {
+            item.put("category", badCategory.name());
+        }
+    }
+
     private Map<String, Object> getItem(String pk, String sk) {
         Map<String, Map<String, Object>> part = table.get(pk);
         if (part == null) return null;

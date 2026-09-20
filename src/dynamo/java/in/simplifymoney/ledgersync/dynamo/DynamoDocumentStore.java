@@ -360,6 +360,53 @@ public class DynamoDocumentStore implements DocumentStore {
         return Optional.of(fromDynamoItem(txnResp.item()));
     }
 
+    @Override
+    public List<NormalizedTxn> allTxns() {
+        ScanResponse resp = client.scan(ScanRequest.builder()
+                .tableName(tableName)
+                .filterExpression("item_type = :t")
+                .expressionAttributeValues(Map.of(":t", AttributeValue.builder().s("TXN").build()))
+                .build());
+        List<NormalizedTxn> list = new ArrayList<>();
+        for (Map<String, AttributeValue> item : resp.items()) {
+            list.add(fromDynamoItem(item));
+        }
+        return list;
+    }
+
+    @Override
+    public void setCategoryTotal(String accountLast4, Category category, BigDecimal totalAmount, long count) {
+        String cpk = categoryTotalPk(accountLast4);
+        String csk = categoryTotalSk(category);
+        client.putItem(PutItemRequest.builder()
+                .tableName(tableName)
+                .item(Map.of(
+                        "pk", AttributeValue.builder().s(cpk).build(),
+                        "sk", AttributeValue.builder().s(csk).build(),
+                        "total_amount", AttributeValue.builder().n(totalAmount.toPlainString()).build(),
+                        "txn_count", AttributeValue.builder().n(String.valueOf(count)).build(),
+                        "last_updated", AttributeValue.builder().s(OffsetDateTime.now(ZoneOffset.UTC).toString()).build(),
+                        "item_type", AttributeValue.builder().s("CATEGORY_TOTAL").build()
+                ))
+                .build());
+    }
+
+    @Override
+    public void writePointer(String messageId, NormalizedTxn txn) {
+        String tpk = txnPk(txn.accountLast4(), txn.occurredAt());
+        String tsk = txnSk(txn);
+        client.putItem(PutItemRequest.builder()
+                .tableName(tableName)
+                .item(Map.of(
+                        "pk", AttributeValue.builder().s(pointerPk(messageId)).build(),
+                        "sk", AttributeValue.builder().s(pointerSk()).build(),
+                        "target_pk", AttributeValue.builder().s(tpk).build(),
+                        "target_sk", AttributeValue.builder().s(tsk).build(),
+                        "item_type", AttributeValue.builder().s("POINTER").build()
+                ))
+                .build());
+    }
+
     public static NormalizedTxn fromDynamoItem(Map<String, AttributeValue> item) {
         String acct = item.get("account_last4").s();
         OffsetDateTime at = OffsetDateTime.parse(item.get("occurred_at").s());
