@@ -111,7 +111,7 @@ public final class IngestService {
                     ids);
 
             if (store instanceof InMemoryLedgerStore mem) {
-                mem.save(groupKey, txn, statedBal);
+                mem.save(groupKey, txn, statedBal, isCard);
             } else if (store instanceof SqlLedgerStore sql) {
                 String bKind = isCard ? "LIMIT" : (statedBal != null ? "BALANCE" : null);
                 sql.save(groupKey, txn, statedBal, bKind, isCard);
@@ -128,8 +128,8 @@ public final class IngestService {
 
     private void recomputeCategories(Set<String> newCardAccounts) {
         List<NormalizedTxn> all = store.all();
-        Set<String> cardAccounts = new HashSet<>(newCardAccounts);
-        cardAccounts.add("3310"); // HDFC card in corpus-a
+        Set<String> cardAccounts = new HashSet<>(store.cardAccounts());
+        cardAccounts.addAll(newCardAccounts);
 
         List<NormalizedTxn> categorized = Categorizer.categorize(all, cardAccounts);
         for (NormalizedTxn t : categorized) {

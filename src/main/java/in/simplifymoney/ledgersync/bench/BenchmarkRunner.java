@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit;
 
 public final class BenchmarkRunner {
 
-    private static final String[] ACCOUNTS = {"4821", "9075", "3310", "1042", "2053", "3064", "4075", "5086", "6097", "7108"};
+    private static final String[] ACCOUNTS = {"1001", "1002", "1003", "1042", "2053", "3064", "4075", "5086", "6097", "7108"};
     private static final String[] MERCHANTS = {"SWIGGY", "ZOMATO", "AMAZON", "UBER", "FLIPKART", "BLINKIT", "CRED", "NETFLIX", "STARBUCKS", "APOLLO"};
 
     public static void run(DocumentStore store, int n) {

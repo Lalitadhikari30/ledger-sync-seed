@@ -11,17 +11,25 @@ public final class InMemoryLedgerStore implements LedgerStore {
 
     private final Map<String, NormalizedTxn> txns = new LinkedHashMap<>();
     private final Map<String, BigDecimal> statedBalances = new HashMap<>();
+    private final Set<String> cardAccounts = new HashSet<>();
 
     @Override
     public synchronized void save(NormalizedTxn txn) {
-        save(TxnKey.of(txn), txn, null);
+        save(TxnKey.of(txn), txn, null, false);
     }
 
     public synchronized void save(NormalizedTxn txn, BigDecimal statedBalance) {
-        save(TxnKey.of(txn), txn, statedBalance);
+        save(TxnKey.of(txn), txn, statedBalance, false);
     }
 
     public synchronized void save(String key, NormalizedTxn txn, BigDecimal statedBalance) {
+        save(key, txn, statedBalance, false);
+    }
+
+    public synchronized void save(String key, NormalizedTxn txn, BigDecimal statedBalance, boolean isCard) {
+        if (isCard) {
+            cardAccounts.add(txn.accountLast4());
+        }
         NormalizedTxn existing = txns.get(key);
         if (existing == null) {
             txns.put(key, txn);
@@ -42,6 +50,11 @@ public final class InMemoryLedgerStore implements LedgerStore {
                 statedBalances.put(key, statedBalance);
             }
         }
+    }
+
+    @Override
+    public synchronized Set<String> cardAccounts() {
+        return Collections.unmodifiableSet(new HashSet<>(cardAccounts));
     }
 
     public synchronized void updateCategory(NormalizedTxn txn) {

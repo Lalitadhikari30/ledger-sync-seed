@@ -217,11 +217,14 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
 
                     BigDecimal bal = oldBal != null ? oldBal : statedBalance;
                     try (PreparedStatement upd = conn.prepareStatement(
-                            "UPDATE ledger SET category = ?, source_message_ids = ?, stated_balance = ? WHERE id = ?")) {
+                            "UPDATE ledger SET category = ?, source_message_ids = ?, stated_balance = ?, "
+                                    + "balance_kind = COALESCE(balance_kind, ?), is_card = (COALESCE(is_card, FALSE) OR ?) WHERE id = ?")) {
                         upd.setString(1, t.category().name());
                         upd.setString(2, mergedIds);
                         upd.setBigDecimal(3, bal);
-                        upd.setLong(4, id);
+                        upd.setString(4, balanceKind);
+                        upd.setBoolean(5, isCard);
+                        upd.setLong(6, id);
                         upd.executeUpdate();
                     }
                     return;
@@ -275,6 +278,21 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
             throw new IllegalStateException("could not read stated balances", e);
         }
         return map;
+    }
+
+    @Override
+    public Set<String> cardAccounts() {
+        Set<String> cards = new TreeSet<>();
+        try (Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery(
+                     "SELECT DISTINCT account_last4 FROM ledger WHERE is_card = TRUE OR UPPER(balance_kind) = 'LIMIT'")) {
+            while (rs.next()) {
+                cards.add(rs.getString(1));
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("could not read card accounts", e);
+        }
+        return cards;
     }
 
     @Override

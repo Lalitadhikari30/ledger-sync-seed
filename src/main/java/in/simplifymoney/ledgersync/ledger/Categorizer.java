@@ -22,7 +22,7 @@ public final class Categorizer {
     private static final BigDecimal MICRO_MAX = new BigDecimal("100.00");
 
     public static List<NormalizedTxn> categorize(List<NormalizedTxn> txns) {
-        return categorize(txns, Set.of("3310"));
+        return categorize(txns, Set.of());
     }
 
     public static List<NormalizedTxn> categorize(List<NormalizedTxn> txns, Set<String> cardAccounts) {

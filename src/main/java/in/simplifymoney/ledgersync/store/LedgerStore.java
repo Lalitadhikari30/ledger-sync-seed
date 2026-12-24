@@ -2,6 +2,7 @@ package in.simplifymoney.ledgersync.store;
 
 import in.simplifymoney.ledgersync.model.NormalizedTxn;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Where transactions live.
@@ -16,4 +17,8 @@ public interface LedgerStore {
     List<NormalizedTxn> all();
 
     long count();
+
+    default Set<String> cardAccounts() {
+        return Set.of();
+    }
 }

@@ -78,6 +78,7 @@ public final class App {
                 try (SqlLedgerStore store = new SqlLedgerStore(DB)) {
                     var allLedger = store.all();
                     var balances = store.allStatedBalances();
+                    var cardAccounts = store.cardAccounts();
                     var ledger = includeLegacy
                             ? allLedger
                             : allLedger.stream().filter(t -> !isLegacy(t)).toList();
@@ -87,7 +88,7 @@ public final class App {
                     Files.writeString(out.resolve("summary.json"),
                             Json.writePretty(Reports.summary(ledger)));
                     Files.writeString(out.resolve("reconciliation.json"),
-                            Json.writePretty(Reports.reconciliation(ledger, balances, totalsConfig)));
+                            Json.writePretty(Reports.reconciliation(ledger, balances, totalsConfig, cardAccounts)));
                     System.out.println("wrote 3 files to " + out + " (" + ledger.size() + " transactions)");
                 }
             }
@@ -114,9 +115,8 @@ public final class App {
                     @SuppressWarnings("unchecked")
                     Map<String, Object> actualSummary = (Map<String, Object>) Reports.summary(ledger).get("accounts");
 
+                    var cardAccounts = store.cardAccounts();
                     String[] metrics = {"spend", "income", "micro_total", "transferred_out", "transferred_in", "micro_count"};
-                    boolean hasUnexplainedMismatch = false;
-                    boolean hasHonestMismatch = false;
 
                     for (String acct : wantAccounts.keySet()) {
                         @SuppressWarnings("unchecked")
@@ -136,17 +136,13 @@ public final class App {
                                 long diff = ((Number) expVal).longValue() - ((Number) actVal).longValue();
                                 diffStr = String.valueOf(diff);
                                 if (diff != 0) {
-                                    hasUnexplainedMismatch = true;
+                                    hasMismatch = true;
                                 }
                             } else {
                                 BigDecimal diff = new BigDecimal(String.valueOf(expVal)).subtract(new BigDecimal(String.valueOf(actVal)));
                                 diffStr = diff.setScale(2).toPlainString();
                                 if (diff.compareTo(BigDecimal.ZERO) != 0) {
-                                    if ("4821".equals(acct) && "spend".equals(m) && diff.compareTo(new BigDecimal("7500.00")) == 0) {
-                                        hasHonestMismatch = true;
-                                    } else {
-                                        hasUnexplainedMismatch = true;
-                                    }
+                                    hasMismatch = true;
                                 }
                             }
 
@@ -155,21 +151,30 @@ public final class App {
                         }
                     }
 
-                    if (actualSummary != null && actualSummary.containsKey("3310")) {
+                    if (actualSummary != null) {
+                        for (String acct : actualSummary.keySet()) {
+                            if (wantAccounts.containsKey(acct)) continue;
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> extra = (Map<String, Object>) actualSummary.get(acct);
+                            String label = cardAccounts.contains(acct)
+                                    ? "Credit Card - not in totals file"
+                                    : "not in totals file";
+                            System.out.printf("%nAccount **%s (%s):%n", acct, label);
+                            System.out.printf("  spend: %s, micro_count: %s%n", extra.get("spend"), extra.get("micro_count"));
+                        }
+                    }
+
+                    if (hasMismatch) {
                         @SuppressWarnings("unchecked")
-                        Map<String, Object> card = (Map<String, Object>) actualSummary.get("3310");
-                        System.out.printf("%nAccount **3310 (Credit Card - not in totals file):%n");
-                        System.out.printf("  spend: %s, micro_count: %s%n", card.get("spend"), card.get("micro_count"));
-                    }
-
-                    if (hasHonestMismatch || hasUnexplainedMismatch) {
-                        System.out.println("\n== Explanation Hint (§3)");
-                        System.out.println("  Account 4821 spend is short by exactly 7,500.00 due to a single missing debit");
-                        System.out.println("  between 2026-07-29 11:53 and 17:06 IST (a lost SMS in the provided corpus).");
-                        System.out.println("  Account 9075 matches all expected figures exactly to the paisa.");
-                    }
-
-                    if (hasUnexplainedMismatch) {
+                        List<Map<String, Object>> discrepancies = (List<Map<String, Object>>)
+                                Reports.reconciliation(ledger, store.allStatedBalances(), want, cardAccounts)
+                                        .get("discrepancies");
+                        if (discrepancies != null && !discrepancies.isEmpty()) {
+                            System.out.println("\n== Balance-Chain Discrepancies");
+                            for (Map<String, Object> d : discrepancies) {
+                                System.out.printf("  Account %s: %s%n", d.get("account_last4"), d.get("note"));
+                            }
+                        }
                         System.exit(1);
                     }
                 }

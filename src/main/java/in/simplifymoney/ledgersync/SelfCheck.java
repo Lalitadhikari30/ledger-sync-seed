@@ -40,6 +40,7 @@ public final class SelfCheck {
         }
 
         List<NormalizedTxn> ledger = store.all();
+        Set<String> cardAccounts = store.cardAccounts();
         Map<Category, BigDecimal> cats = Reports.byCategory(ledger);
         System.out.println("\nBY CATEGORY");
         cats.forEach((c, v) -> System.out.printf("  %-9s %12s%n", c, v.setScale(2).toPlainString()));
@@ -51,7 +52,7 @@ public final class SelfCheck {
         @SuppressWarnings("unchecked")
         Map<String, Object> summaryDoc = (Map<String, Object>) Reports.summary(ledger).get("accounts");
 
-        System.out.println("\nAGAINST fixtures/corpus-a-totals.json");
+        System.out.println("\nAGAINST " + totals);
         System.out.printf("  transactions   expected %s, produced %d%n",
                 want.get("transactions_expected"), ledger.size());
 
@@ -60,7 +61,10 @@ public final class SelfCheck {
             Map<String, Object> got = (Map<String, Object>) summaryDoc.get(acct);
             System.out.printf("\nAccount **%s:%n", acct);
             if (!wantAccounts.containsKey(acct)) {
-                System.out.println("   (account not in totals file - credit card)");
+                String label = cardAccounts.contains(acct)
+                        ? "account not in totals file - credit card"
+                        : "account not in totals file";
+                System.out.println("   (" + label + ")");
                 System.out.printf("   spend: %s, micro_count: %s%n", got.get("spend"), got.get("micro_count"));
                 continue;
             }
@@ -80,9 +84,15 @@ public final class SelfCheck {
             }
         }
 
-        System.out.println("\n== HONEST MISMATCH NOTE (§3)");
-        System.out.println("   Account 4821 spend is short by exactly 7500.00 (expected 87068.38 vs actual 79568.38).");
-        System.out.println("   Balance chain reveals a single missing debit between 2026-07-29 11:53 and 17:06 IST.");
-        System.out.println("   Account 9075 matches all expected metrics exactly to the paisa.");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> discrepancies = (List<Map<String, Object>>)
+                Reports.reconciliation(ledger, store.allStatedBalances(), want, cardAccounts)
+                        .get("discrepancies");
+        if (discrepancies != null && !discrepancies.isEmpty()) {
+            System.out.println("\n== BALANCE-CHAIN DISCREPANCIES");
+            for (Map<String, Object> d : discrepancies) {
+                System.out.printf("   Account %s: %s%n", d.get("account_last4"), d.get("note"));
+            }
+        }
     }
 }

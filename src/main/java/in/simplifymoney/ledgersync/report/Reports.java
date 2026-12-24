@@ -97,10 +97,17 @@ public final class Reports {
         return reconciliation(ledger, balances, null);
     }
 
-    @SuppressWarnings("unchecked")
     public static Map<String, Object> reconciliation(List<NormalizedTxn> ledger,
                                                      Map<String, BigDecimal> balances,
                                                      Map<String, Object> totalsConfig) {
+        return reconciliation(ledger, balances, totalsConfig, Set.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> reconciliation(List<NormalizedTxn> ledger,
+                                                     Map<String, BigDecimal> balances,
+                                                     Map<String, Object> totalsConfig,
+                                                     Set<String> cardAccounts) {
         Map<String, Object> totalsAccounts = null;
         if (totalsConfig != null && totalsConfig.containsKey("accounts")) {
             totalsAccounts = (Map<String, Object>) totalsConfig.get("accounts");
@@ -109,10 +116,10 @@ public final class Reports {
         Map<String, Object> accountsReport = new LinkedHashMap<>();
         List<Map<String, Object>> topDiscrepancies = new ArrayList<>();
 
-        // Exclude credit card accounts (3310 has no chainable balance)
+        Set<String> cards = cardAccounts != null ? cardAccounts : Set.of();
         Set<String> nonCardAccounts = new TreeSet<>();
         for (NormalizedTxn t : ledger) {
-            if (!"3310".equals(t.accountLast4())) {
+            if (!cards.contains(t.accountLast4())) {
                 nonCardAccounts.add(t.accountLast4());
             }
         }

@@ -108,7 +108,8 @@ public final class TraceService {
         } else {
             NormalizedTxn temp = new NormalizedTxn(parsed.accountLast4(), parsed.occurredAt(),
                     parsed.direction(), parsed.amount(), Category.SPEND, parsed.merchant(), List.of(messageId));
-            cat = Categorizer.categorize(List.of(temp)).get(0).category();
+            Set<String> cardAccounts = parsed.isCard() ? Set.of(parsed.accountLast4()) : Set.of();
+            cat = Categorizer.categorize(List.of(temp), cardAccounts).get(0).category();
         }
 
         System.out.println("5. CATEGORY ASSIGNMENT");

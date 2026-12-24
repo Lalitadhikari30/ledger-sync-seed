@@ -55,11 +55,17 @@ public final class BackfillService {
 
         List<RawSqlRow> rawRows = new ArrayList<>();
         List<SuspectRow> suspectRows = new ArrayList<>();
+        Set<String> cardAccounts = new HashSet<>();
+
+        boolean hasIsCard = hasColumn(conn, "LEDGER", "IS_CARD");
+        boolean hasBalanceKind = hasColumn(conn, "LEDGER", "BALANCE_KIND");
+        String selectCols = "SELECT id, account_last4, occurred_at, direction, amount, category, merchant, source_message_ids"
+                + (hasIsCard ? ", is_card" : "")
+                + (hasBalanceKind ? ", balance_kind" : "")
+                + " FROM ledger ORDER BY id";
 
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery(
-                     "SELECT id, account_last4, occurred_at, direction, amount, category, merchant, source_message_ids "
-                             + "FROM ledger ORDER BY id")) {
+             ResultSet rs = st.executeQuery(selectCols)) {
 
             while (rs.next()) {
                 long id = rs.getLong(1);
@@ -70,6 +76,20 @@ public final class BackfillService {
                 String catStr = rs.getString(6);
                 String mer = rs.getString(7);
                 String msgStr = rs.getString(8);
+                int colIdx = 9;
+                boolean isCard = false;
+                if (hasIsCard) {
+                    isCard = rs.getBoolean(colIdx++);
+                }
+                if (hasBalanceKind) {
+                    String bKind = rs.getString(colIdx);
+                    if ("LIMIT".equalsIgnoreCase(bKind)) {
+                        isCard = true;
+                    }
+                }
+                if (isCard && acct != null) {
+                    cardAccounts.add(acct);
+                }
 
                 List<String> msgIds = new ArrayList<>();
                 if (msgStr != null) {
@@ -158,7 +178,7 @@ public final class BackfillService {
         }
 
         // 4. Re-evaluate categories using current engine rules (MICRO, TRANSFER, INCOME, SPEND)
-        List<NormalizedTxn> reCategorized = Categorizer.categorize(candidateTxns);
+        List<NormalizedTxn> reCategorized = Categorizer.categorize(candidateTxns, cardAccounts);
 
         // 5. Write to DocumentStore using its idempotent writeTxn path
         for (NormalizedTxn txn : reCategorized) {
@@ -170,6 +190,21 @@ public final class BackfillService {
         BackfillReport report = new BackfillReport(rowsRead, documentsWritten, duplicatesCollapsed, suspectRows);
         printReport(report);
         return report;
+    }
+
+    private static boolean hasColumn(Connection conn, String tableName, String columnName) {
+        try {
+            DatabaseMetaData meta = conn.getMetaData();
+            try (ResultSet rs = meta.getColumns(null, null, tableName, columnName)) {
+                if (rs.next()) return true;
+            }
+            try (ResultSet rs = meta.getColumns(null, null,
+                    tableName.toLowerCase(Locale.ROOT), columnName.toLowerCase(Locale.ROOT))) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            return false;
+        }
     }
 
     private static OffsetDateTime parseNormalizedTimestamp(String s) {
