@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.*;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.net.URI;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -373,7 +374,7 @@ public class DynamoDocumentStore implements DocumentStore {
             String sk = item.get("sk").s();
             String catName = sk.substring("TOTAL#".length());
             Category cat = Category.valueOf(catName);
-            BigDecimal amt = new BigDecimal(item.get("total_amount").n());
+            BigDecimal amt = new BigDecimal(item.get("total_amount").n()).setScale(2, RoundingMode.UNNECESSARY);
             long count = Long.parseLong(item.get("txn_count").n());
             result.put(cat, new CategoryTotal(cat, amt, count));
         }
@@ -502,7 +503,7 @@ public class DynamoDocumentStore implements DocumentStore {
         String acct = item.get("account_last4").s();
         OffsetDateTime at = OffsetDateTime.parse(item.get("occurred_at").s());
         Direction dir = Direction.valueOf(item.get("direction").s());
-        BigDecimal amt = new BigDecimal(item.get("amount").n());
+        BigDecimal amt = new BigDecimal(item.get("amount").n()).setScale(2, RoundingMode.UNNECESSARY);
         Category cat = Category.valueOf(item.get("category").s());
         String mer = item.get("merchant").s();
         List<String> msgs = item.get("source_message_ids") != null ? item.get("source_message_ids").ss() : List.of();

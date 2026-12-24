@@ -286,4 +286,35 @@ class DynamoPaginationTest {
         assertEquals(800, metrics.scannedCount());
         assertEquals(325, metrics.returnedCount());
     }
+
+    @Test
+    void restoresScale2WhenDynamoStripsTrailingZeros() {
+        var item1 = txnItem("1111", "2026-07-01T10:00:00+05:30", "SWIGGY", "100", "SPEND", "m-1", "k1");
+        var item2 = txnItem("1111", "2026-07-02T10:00:00+05:30", "AMAZON", "2499.5", "SPEND", "m-2", "k2");
+
+        DynamoDbClient client = stubClient(req -> {
+            if (req.keyConditionExpression().contains("begins_with")) {
+                return QueryResponse.builder()
+                        .items(List.of(totalItem("1111", Category.SPEND, "2599.5", 2)))
+                        .scannedCount(1)
+                        .count(1)
+                        .build();
+            }
+            return QueryResponse.builder()
+                    .items(List.of(item1, item2))
+                    .scannedCount(2)
+                    .count(2)
+                    .build();
+        }, req -> { throw new AssertionError("unexpected scan"); },
+           req -> { throw new AssertionError("unexpected getItem"); });
+
+        DynamoDocumentStore store = new DynamoDocumentStore(client, "ledger");
+        List<NormalizedTxn> txns = store.queryAccountMonth("1111", "2026-07");
+        assertEquals(2, txns.size());
+        assertEquals(new BigDecimal("100.00"), txns.get(0).amount());
+        assertEquals(new BigDecimal("2499.50"), txns.get(1).amount());
+
+        Map<Category, DocumentStore.CategoryTotal> totals = store.queryCategoryTotals("1111");
+        assertEquals(new BigDecimal("2599.50"), totals.get(Category.SPEND).totalAmount());
+    }
 }

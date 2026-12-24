@@ -86,6 +86,9 @@ tasks.named('run', JavaExec) {
 test { 
     useJUnitPlatform()
     classpath = sourceSets.test.runtimeClasspath + sourceSets.dynamo.output
+    testLogging {
+        exceptionFormat = 'full'
+    }
 }
 
 // Dependency-free smoke run. Works with no network and no database.
