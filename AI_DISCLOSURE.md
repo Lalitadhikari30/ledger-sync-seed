@@ -1,37 +1,35 @@
-# AI Collaboration Disclosure
+# AI Disclosure
 
-> [!NOTE]
-> TODO(Lalit): rewrite in your own words
-
----
-
-### 1. Collaboration Overview & Tools Used
-- **Tool**: Google Antigravity (Advanced Agentic Pair-Programming).
-- **Workflow**: Autonomous phase-by-phase pair programming, interactive review checkpoints (after Phase 1, 3, 5, 8), real-time bash and test execution.
-- **Author Role**: Lalit Adhikari (Architecture steering, constraint enforcement, verification of financial math, sanity checking).
+### Tools Used and For What
+- **Google Antigravity** (agentic coding assistant) for scaffolding `DynamoDocumentStore`, SPI wiring, JUnit test boilerplate, `CorpusFuzzTest`, documentation drafts, and iterating on the 9 follow-up fixes plus the CI workflow.
+- My role was deciding constraints, reviewing diffs and test results, catching mismatches between the code and the assignment prompt, enabling and checking GitHub Actions CI on my fork, and verifying totals against `fixtures/corpus-a-totals.json`.
 
 ---
 
-### 2. Areas Where AI Excelled
-- TODO(Lalit): rewrite in your own words — Boilerplate generation: scaffolded `DynamoDocumentStore`, SPI provider bindings, single-table indexing, and JUnit 5 test setups in minutes.
-- TODO(Lalit): rewrite in your own words — Fuzz and property test generation: wrote `CorpusFuzzTest` simulating 10,000 random strings, Unicode injection, character drops, and malformed bank payloads.
-- TODO(Lalit): rewrite in your own words — Mathematical parity checks: accurately implemented the cross-account balance-chain walking logic to isolate the lost debit on account 4821.
+### Where AI Got Things Wrong (Concrete Cases)
 
----
+#### 1. DynamoDB strips trailing zeros from numbers (`9ba49b4`)
+- **What AI wrote**: In `DynamoDocumentStore.java`, `fromDynamoItem` and `queryCategoryTotalsWithMetrics` read monetary values directly as:
+  ```java
+  BigDecimal amt = new BigDecimal(item.get("amount").n());
+  BigDecimal amt = new BigDecimal(item.get("total_amount").n());
+  ```
+- **Why it broke**: DynamoDB normalizes numeric attributes and drops trailing zeros, so `"100.00"` comes back as `"100"` and `"2499.50"` comes back as `"2499.5"`. `NormalizedTxn` rejects any `BigDecimal` whose scale is not `2`, so CI run #1 failed in `DynamoDocumentStoreIT` line 68 with `IllegalArgumentException`. Local tests had missed it because `InMemoryDocumentStore` keeps Java `BigDecimal` objects with their original scale, and `DynamoDocumentStoreIT` was skipped locally without Docker.
+- **How it was fixed**: Added a failing unit test in `DynamoPaginationTest` stubbing `"100"`, `"2499.5"`, and `"2599.5"`, then restored scale on read without touching `NormalizedTxn`:
+  ```java
+  BigDecimal amt = new BigDecimal(item.get("amount").n()).setScale(2, RoundingMode.UNNECESSARY);
+  BigDecimal amt = new BigDecimal(item.get("total_amount").n()).setScale(2, RoundingMode.UNNECESSARY);
+  ```
+  Also added `testLogging { exceptionFormat = 'full' }` in `build.gradle` so CI prints full failure messages. CI run #2 (`9ba49b4`) then passed `DynamoDocumentStoreIT` and the 100k benchmark.
 
-### 3. Areas Requiring Human Intervention & Domain Judgment
-- TODO(Lalit): rewrite in your own words — The "One Honest Mismatch" (§3): AI initially pondered if an unparsed message or heuristic could find the 257th transaction. Human intervention reinforced the fundamental accounting rule: NEVER fabricate fake transactions to force a balance match.
-- TODO(Lalit): rewrite in your own words — Strict zero-dependency JDK boundary: Human forced decoupling via SPI (`src/dynamo/java` separate sourceSet) to keep `verify.sh` compiling with raw JDK 21 `javac`.
-- TODO(Lalit): rewrite in your own words — Refined transfer window logic: Human ensured card account 3310 was strictly excluded from transfer pairing and balance chains.
+#### 2. `ConsistencyChecker` pointer repair via `writeTxn`
+- **What AI first wrote**: To repair a `MISSING_POINTER` discrepancy, `ConsistencyChecker` called `docStore.writeTxn(txn)` assuming it would recreate the missing pointer.
+- **Why it broke**: When the transaction item already existed in the store, `writeTxn` ran the duplicate-merge path and checked `if (existingMsgs.add(mid))`. Since `mid` was already in `source_message_ids`, that returned `false`, so the missing pointer was never rewritten.
+- **How it was fixed**: Added an explicit `DocumentStore.writePointer(messageId, txn)` method that writes `pk = MSG#{id}, sk = TXN` directly, regardless of the transaction's existing message ID set.
 
----
+#### 3. H2 compatibility on frozen `V1__initial.sql`
+- **What AI first wrote**: A plain `jdbc:h2:<path>` URL, which failed on `id IDENTITY PRIMARY KEY` in the frozen `V1__initial.sql` under H2 2.2.
+- **How it was fixed**: Added `;MODE=LEGACY` to the JDBC URL in `SqlLedgerStore` so `V1__initial.sql` runs unmodified.
 
-### 4. Concrete Example of AI Being Wrong & How It Was Corrected
-- **Episode 1: Missing Pointer Repair Logic in DocumentStore (Phase 7)**:
-  - *What AI proposed*: In `ConsistencyChecker.java`, to repair a detected `MISSING_POINTER`, AI proposed calling `docStore.writeTxn(txn)` assuming the store would re-insert the pointer.
-  - *Why it was wrong*: In `InMemoryDocumentStore.java`, `writeTxn` checks `existingTxn = getItem(tpk, tsk)`. When the transaction already exists, it checks `if (existingMsgs.add(mid))`. Because the transaction item already contained the message ID in its `source_message_ids` list, `existingMsgs.add(mid)` returned `false`. As a result, `newMsgs` was empty and the deleted pointer item was silently skipped, causing `ConsistencyCheckerTest` to fail.
-  - *How it was corrected*: Human directed the addition of an explicit `docStore.writePointer(messageId, txn)` primitive in `DocumentStore`, which directly writes the pointer item (`pk = MSG#{id}`, `sk = TXN`) regardless of the transaction item's existing set.
-
-- **Episode 2: H2 Database Migration Compatibility (Phase 3)**:
-  - *What AI proposed*: AI attempted to connect to H2 using standard connection modes which threw syntax errors on `id IDENTITY PRIMARY KEY` in frozen `V1__initial.sql`.
-  - *How it was corrected*: Corrected the JDBC URL to use `;MODE=LEGACY`, enabling H2 2.2+ to execute the legacy syntax without modifying the frozen V1 migration file.
+#### 4. Shortcuts that had to be removed later
+Earlier drafts included several shortcuts that did not hold up under review: silent in-memory fallback in `backfill`/`check-consistency`, implicit loading of `fixtures/corpus-a-totals.json` in `report`, hardcoded `3310`/`4821`/`9075`/`7500` literals, formula-estimated benchmark counts instead of real `ScannedCount`/`Count`, a keyword check (`WATER`/`TEA`/`CHAI`) in `BackfillService`, and re-anchoring `ledger_closing_balance` in `Reports.reconciliation`. All of those were replaced with failing-test-first fixes in commits `3a986bf..36afa54`.

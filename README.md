@@ -1,6 +1,6 @@
 # ledger-sync
 
-> **Simplify Money** — Enterprise-Grade Financial Transaction Ledger Pipeline (Java 21)
+> **Simplify Money** — Financial Transaction Ledger Pipeline (Java 21)
 
 `ledger-sync` is a high-throughput, resilient financial ingestion and reconciliation service. It parses unstructured SMS and email bank notifications, deduplicates cross-channel uploads, classifies transactions into deterministic categories (`SPEND`, `INCOME`, `MICRO`, `TRANSFER`), maintains an idempotent audit ledger, and exposes ultra-fast mobile query paths via a DynamoDB single-table document store.
 
