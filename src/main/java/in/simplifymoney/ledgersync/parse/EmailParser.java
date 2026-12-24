@@ -60,6 +60,10 @@ public final class EmailParser implements MessageParser {
         }
 
         try {
+            if (Parsers.isFailedOrDeclined(m.body())) {
+                return new ParseResult.Skipped("FAILED_TXN");
+            }
+
             OffsetDateTime occurredAt = Dates.emailDate(m.body());
             if (occurredAt == null) {
                 return new ParseResult.Skipped("NO_TEMPLATE");

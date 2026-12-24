@@ -58,6 +58,9 @@ public final class IciciSmsParser implements MessageParser {
             if (PROMO.matcher(m.body()).find()) {
                 return new ParseResult.Skipped("PROMO");
             }
+            if (Parsers.isFailedOrDeclined(m.body())) {
+                return new ParseResult.Skipped("FAILED_TXN");
+            }
 
             Matcher v1 = V1.matcher(m.body());
             if (v1.find()) {

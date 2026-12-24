@@ -77,6 +77,7 @@ public final class HdfcSmsParser implements MessageParser {
             if (OTP.matcher(body).find()) return new ParseResult.Skipped("OTP");
             if (BALANCE_ENQUIRY.matcher(body).find()) return new ParseResult.Skipped("BALANCE_ENQUIRY");
             if (FUTURE_MANDATE.matcher(body).find()) return new ParseResult.Skipped("FUTURE_MANDATE");
+            if (Parsers.isFailedOrDeclined(body)) return new ParseResult.Skipped("FAILED_TXN");
 
         Matcher v1 = V1.matcher(body);
         if (v1.find()) {
