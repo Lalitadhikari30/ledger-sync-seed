@@ -3,6 +3,8 @@ name: ci
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -14,5 +16,30 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: compile and self-check
+
+      - name: compile and self-check (no dependencies)
         run: ./verify.sh
+
+      - name: start dynamodb-local
+        run: |
+          docker run -d --name dynamodb-local -p 8000:8000 \
+            amazon/dynamodb-local:latest -jar DynamoDBLocal.jar -inMemory -sharedDb
+          for i in $(seq 1 30); do
+            if (echo > /dev/tcp/127.0.0.1/8000) 2>/dev/null; then
+              echo "dynamodb-local is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "dynamodb-local failed to start in time"
+          docker logs dynamodb-local || true
+          exit 1
+
+      - name: run all tests (unit + DynamoDB integration)
+        env:
+          DYNAMO_ENDPOINT: http://localhost:8000
+        run: ./gradlew test --no-daemon
+
+      - name: stop dynamodb-local
+        if: always()
+        run: docker rm -f dynamodb-local || true

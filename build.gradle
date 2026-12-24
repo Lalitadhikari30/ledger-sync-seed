@@ -58,6 +58,27 @@ application {
     mainClass = 'in.simplifymoney.ledgersync.App'
 }
 
+tasks.register('dynamoJar', Jar) {
+    archiveBaseName = "${project.name}-dynamo"
+    from sourceSets.dynamo.output
+}
+
+tasks.named('startScripts') {
+    classpath += files(tasks.named('dynamoJar')) + configurations.dynamoRuntimeClasspath
+}
+
+distributions {
+    main {
+        contents {
+            duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+            into('lib') {
+                from tasks.named('dynamoJar')
+                from configurations.dynamoRuntimeClasspath
+            }
+        }
+    }
+}
+
 tasks.named('run', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath + sourceSets.dynamo.runtimeClasspath
 }
