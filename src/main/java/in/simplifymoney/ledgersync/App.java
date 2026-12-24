@@ -35,6 +35,37 @@ public final class App {
         return t.sourceMessageIds().stream().allMatch(id -> id.startsWith("m-legacy-"));
     }
 
+    private static DocumentStore requireDynamoStore(String endpoint) {
+        if (endpoint == null || endpoint.isBlank()) {
+            throw new IllegalStateException(
+                    "DYNAMO_ENDPOINT environment variable must be set (no in-memory fallback allowed).");
+        }
+        ServiceLoader<DocumentStoreProvider> loader = ServiceLoader.load(DocumentStoreProvider.class);
+        Exception lastError = null;
+        for (DocumentStoreProvider provider : loader) {
+            DocumentStore store = null;
+            try {
+                store = provider.create(endpoint);
+                store.verifyReachable();
+                System.out.println("[INFO] Connected to DynamoDB at " + endpoint);
+                return store;
+            } catch (Exception e) {
+                if (store != null) {
+                    try {
+                        store.close();
+                    } catch (Exception ignored) {}
+                }
+                lastError = e;
+            }
+        }
+        if (lastError != null) {
+            throw new IllegalStateException(
+                    "DynamoDB is unreachable at " + endpoint + ": " + lastError.getMessage(), lastError);
+        }
+        throw new IllegalStateException(
+                "No DocumentStoreProvider found on classpath for DYNAMO_ENDPOINT=" + endpoint);
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
             System.err.println("usage: migrate | ingest <corpus.jsonl> | report <out-dir> [--totals <file>] | check-totals <file>");
@@ -219,22 +250,7 @@ public final class App {
                     }
                 }
 
-                DocumentStore docStore = null;
-                String endpoint = System.getenv("DYNAMO_ENDPOINT");
-                if (endpoint != null && !endpoint.isBlank()) {
-                    ServiceLoader<DocumentStoreProvider> loader = ServiceLoader.load(DocumentStoreProvider.class);
-                    for (DocumentStoreProvider provider : loader) {
-                        try {
-                            docStore = provider.create(endpoint);
-                            System.out.println("[INFO] Connected to DynamoDB at " + endpoint);
-                            break;
-                        } catch (Exception ignored) {}
-                    }
-                }
-                if (docStore == null) {
-                    System.out.println("[INFO] DYNAMO_ENDPOINT not set or unreachable; running backfill against single-table memory model.");
-                    docStore = new InMemoryDocumentStore();
-                }
+                DocumentStore docStore = requireDynamoStore(System.getenv("DYNAMO_ENDPOINT"));
 
                 try (SqlLedgerStore sqlStore = new SqlLedgerStore(dbFile);
                      DocumentStore activeDocStore = docStore) {
@@ -253,25 +269,7 @@ public final class App {
                     }
                 }
 
-                DocumentStore docStore = null;
-                String endpoint = System.getenv("DYNAMO_ENDPOINT");
-                if (endpoint != null && !endpoint.isBlank()) {
-                    ServiceLoader<DocumentStoreProvider> loader = ServiceLoader.load(DocumentStoreProvider.class);
-                    for (DocumentStoreProvider provider : loader) {
-                        try {
-                            docStore = provider.create(endpoint);
-                            System.out.println("[INFO] Connected to DynamoDB at " + endpoint);
-                            break;
-                        } catch (Exception ignored) {}
-                    }
-                }
-                if (docStore == null) {
-                    System.out.println("[INFO] DYNAMO_ENDPOINT not set or unreachable; running consistency check against single-table memory model.");
-                    docStore = new InMemoryDocumentStore();
-                    try (SqlLedgerStore sqlStore = new SqlLedgerStore(dbFile)) {
-                        BackfillService.run(sqlStore.connection(), docStore);
-                    }
-                }
+                DocumentStore docStore = requireDynamoStore(System.getenv("DYNAMO_ENDPOINT"));
 
                 try (SqlLedgerStore sqlStore = new SqlLedgerStore(dbFile);
                      DocumentStore activeDocStore = docStore) {

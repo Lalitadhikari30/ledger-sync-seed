@@ -15,6 +15,11 @@ import java.util.Optional;
  */
 public interface DocumentStore extends AutoCloseable {
 
+    /**
+     * Verifies the backing store is reachable without mutating schema or data.
+     */
+    default void verifyReachable() {}
+
     void createTableIfNotExists();
 
     /**

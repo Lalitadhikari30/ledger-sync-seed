@@ -59,6 +59,11 @@ public class DynamoDocumentStore implements DocumentStore {
     }
 
     @Override
+    public void verifyReachable() {
+        client.listTables(r -> r.limit(1));
+    }
+
+    @Override
     public void createTableIfNotExists() {
         try {
             client.describeTable(r -> r.tableName(tableName));
