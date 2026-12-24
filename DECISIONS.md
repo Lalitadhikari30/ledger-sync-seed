@@ -1,53 +1,50 @@
 # Decisions Log
 
-Notes on the choices I made while building `ledger-sync`, what I skipped or threw out, and why.
+Plain notes on what I chose, what I skipped, and why.
 
 ---
 
-### 1. DynamoDB vs MongoDB
-- **Chose**: DynamoDB (single-table, via `amazon/dynamodb-local` for dev/CI).
-- **Rejected**: MongoDB.
-- **Why**: This service only has three fixed read patterns — account-month history, per-account category totals, and message-id lookup. With DynamoDB I have to commit to those access patterns up front in `pk`/`sk`, which fits the assignment well and forces honest modeling instead of falling back on ad-hoc secondary queries. DynamoDB also gives `TransactWriteItems` out of the box for updating the transaction item, category total, and message pointers together. The downside is that I could not run Docker on my Windows machine locally, so real DynamoDB verification had to go through GitHub Actions CI.
+### 1. DynamoDB instead of MongoDB
+- **Chose:** DynamoDB (running `dynamodb-local` in Docker / CI).
+- **Skipped:** MongoDB.
+- **Why:** This app only needs three reads: one month of transactions for an account, category totals for an account, and finding a transaction from a message id. DynamoDB forces you to design your keys around those exact reads instead of scanning everything later. It also lets you update the transaction, the category total, and the message pointers together in one atomic step. The catch was I don't have Docker on my laptop, so real DynamoDB checks ran in GitHub Actions CI.
 
-### 2. Single-table `pk` / `sk` design
-- **Chose**: One table (`ledger`) with `pk` (String) and `sk` (String):
-  - Transaction: `pk = ACCT#{last4}#{yyyy-MM}`, `sk = {occurred_at_utc}#{txn_key}`
-  - Category total: `pk = ACCT#{last4}`, `sk = TOTAL#{CATEGORY}`
-  - Message pointer: `pk = MSG#{message_id}`, `sk = TXN`
-- **Rejected**: Three separate tables (transactions, totals, pointers) or a GSI on `message_id`.
-- **Why**: Keeping all three item types in one table lets `TransactWriteItems` touch them atomically and keeps deployment to a single table. Putting `{yyyy-MM}` into the transaction `pk` bounds Q1 to one month partition (average `828.2` items scanned and returned at 100k txns instead of scanning `200,040`). Using UTC ISO-8601 at the front of `sk` makes newest-first sorting a plain `ScanIndexForward = false`, and appending `#{txn_key}` prevents sort-key collisions when two transactions happen at the same timestamp.
+### 2. One table instead of separate tables
+- **Chose:** One table (`ledger`) holding all three item types with different `pk`/`sk` patterns (month in `pk` for transactions, `TOTAL#` for category totals, `MSG#` for pointers).
+- **Skipped:** Separate tables for transactions, totals, and pointers.
+- **Why:** Keeping them in one table means DynamoDB can update them together in a single transaction, and there is only one table to create and manage. Putting the month in the transaction key keeps the monthly list read small (about `828.2` items scanned out of `200,040` at 100k transactions). Putting UTC time at the start of the sort key makes newest-first ordering free.
 
-### 3. Dedup key
-- **Chose**: `SHA-256(account_last4 | occurred_at truncated to IST minute | direction | amount scaled to 2dp)` in `TxnKey.java`, with an extra `|bal=<stated_balance>` suffix in `IngestService` when two same-minute messages carry different stated balances.
-- **Rejected**: Fuzzy matching on merchant text or time windows, and using `message_id` as the primary key.
-- **Why**: `message_id` identifies an upload, not a transaction — the same spend routinely arrives via SMS and email with different upload IDs. Merchant strings differ between banks/channels (`UPI/SWIGGY` vs `SWIGGY`), so putting merchant in the key would create duplicates. Truncating to the IST minute handles SMS vs email second drift while keeping the key order-independent (verified by shuffling `corpus-a` 20 times). The balance suffix stops two legitimate identical debits in the same minute from collapsing into one row.
+### 3. What goes into the dedup key
+- **Chose:** Account (last 4 digits), time rounded down to the minute in IST, direction, and amount (2 decimals) — hashed into one key. If two messages in the same minute have different stated balances, the balance is added so they stay separate.
+- **Skipped:** Using `message_id` as the key, or fuzzy matching on merchant names.
+- **Why:** `message_id` only identifies an upload, not the transaction — the same payment often comes in both SMS and email with different IDs. Merchant text changes across banks and channels (like `UPI/SWIGGY` vs `SWIGGY`), so including it would create duplicates. Rounding to the minute handles slight time differences between SMS and email, and adding the balance keeps two real identical payments in the same minute from merging.
 
-### 4. Message pointer item (why Q3 is 2 reads)
-- **Chose**: A separate pointer item `pk = MSG#{message_id}, sk = TXN` storing `target_pk` and `target_sk`.
-- **Rejected**: A table scan filtering on `source_message_ids`, or duplicating the whole transaction payload under each `message_id`.
-- **Why**: Duplicating the transaction under every message ID means any later category flip (like turning a debit into `TRANSFER`) would have to hunt down and rewrite every copy, risking drift. A thin pointer stays small and lets Q3 finish in two reads — one `Query` on `MSG#{id}` (`ScannedCount = 1`) to get `target_pk`/`target_sk`, then one `GetItem` (`ScannedCount = 1`) to fetch the transaction (`Count = 1`). Total is `ScannedCount = 2, Count = 1` instead of scanning `200,040` items.
+### 4. Keeping message pointers separate (why Q3 reads 2 items)
+- **Chose:** A small pointer item for each `message_id` that points to the real transaction's key.
+- **Skipped:** Copying the full transaction under every `message_id`, or scanning the table for the id.
+- **Why:** If you copy the full transaction under every message ID, changing a category later (for example to a transfer) means hunting down and updating every copy. A small pointer avoids that. The trade-off is Q3 takes two reads: one to read the pointer (`1`), and one to fetch the actual transaction (`1`), so `ScannedCount = 2` and `Count = 1`. That's still way better than scanning `200,040` items.
 
-### 5. Category totals in a separate item, updated atomically
-- **Chose**: Pre-aggregated `ACCT#{last4}` / `TOTAL#{CATEGORY}` items storing `total_amount` and `txn_count`, updated inside the same `TransactWriteItems` call as the transaction write and category change.
-- **Rejected**: Summing transactions on every Q2 read, or updating totals in a second best-effort write after saving the transaction.
-- **Why**: Summing on read turns Q2 into a scan across every month of an account (which grows forever). Updating totals in a separate write leaves drift whenever the process crashes between the two calls. With `TransactWriteItems`, a new transaction writes the item, increments its category total, and writes pointers together; the duplicate merge path only unions `source_message_ids` and adds missing pointers without touching totals; `updateCategory` uses a `category = :old_cat` condition so concurrent flips cannot double-decrement. Q2 always reads 4 items (`ScannedCount = 4, Count = 4`).
+### 5. Storing category totals separately and updating them together
+- **Chose:** One small total item per account and category, updated in the same atomic write whenever a transaction is added or its category changes.
+- **Skipped:** Adding up transactions on every read, or updating the total in a separate step after saving.
+- **Why:** Adding everything up on every read gets slower as history grows. Updating the total in a second step leaves wrong numbers if the app crashes in between. Doing it in one atomic write keeps the read tiny (always `4` items scanned and `4` returned) and avoids duplicate writes changing the totals.
 
-### 6. Not inventing the missing ₹7,500.00 debit
-- **Chose**: Keep `corpus-a` at 256 transactions, report `ledger_closing_balance = 48626.34` (un-anchored) against `bank_closing_balance = 41126.34`, and leave the `₹7,500.00` gap in `submission/reconciliation.json` bracketed between `2026-07-29T11:53:00+05:30` (`IRCTC`, stated `36054.05`) and `2026-07-29T17:06:00+05:30` (`UPI/STATIONERY`, ₹75.00 debit, stated `28479.05`).
-- **Rejected**: Adding a synthetic `₹7,500.00` row, re-anchoring `ledger_closing_balance` to `41126.34`, or special-casing `4821`/`7500.00` in `check-totals` to exit `0`.
-- **Why**: Between those two stated balances the account dropped by `₹7,575.00`, and only the `₹75.00` SMS exists in the corpus. There is no message proving who got paid the other `₹7,500.00`. Faking a row or hiding it by re-anchoring destroys the point of reconciliation. Earlier I had both a re-anchored closing balance and a hardcoded `4821`/`7500.00` bypass in `check-totals`; I removed both so `check-totals` honestly exits `1` on mismatch and `reconciliation.json` shows the real gap.
+### 6. Leaving the missing ₹7,500 gap alone
+- **Chose:** Keep `corpus-a` at 256 transactions, show the real computed closing balance (`48626.34`) next to the bank closing balance (`41126.34`), and report the ₹7,500 difference clearly.
+- **Skipped:** Creating a fake ₹7,500 transaction, resetting the running balance to match the bank, or letting `check-totals` pass with a hardcoded exception for account `4821`.
+- **Why:** Between the `IRCTC` SMS (`₹36,054.05`) and the `UPI/STATIONERY` ₹75 debit (`₹28,479.05`) on 29 July, the balance dropped by ₹7,575, so ₹7,500 really is missing — probably a dropped SMS. There's no message proving what it was. Faking a row or hiding the gap makes reconciliation pointless. Earlier code reset the running balance and had a hardcoded pass for `4821`/`7500`; both were removed.
 
-### 7. Suspect rows in backfill: flag-and-migrate vs quarantine
-- **Chose**: Split into two cases in `BackfillService.java`. Structurally invalid rows (unparseable timestamp, invalid direction, `amount <= 0`) are quarantined and not written to `DocumentStore`. Structurally valid anomalies (`amount == stated_balance`, or `amount > 10 * p90` per direction when `n >= 5` deduplicated rows) are flagged in `BackfillReport.suspectRows()` and still migrated.
-- **Rejected**: Silently dropping every flagged row, and the earlier merchant keyword rule (`WATER` / `TEA` / `CHAI` > `50000`).
-- **Why**: Bad timestamps/directions/`<= 0` amounts cannot even build a valid `NormalizedTxn`, so previously a `0.00` row crashed the whole backfill. For valid-schema outliers, silently quarantining them without a quarantine table would break `ConsistencyChecker` parity and risk hiding real big payments (rent, tuition, annual bills). Dropping merchant keywords stopped false positives (like a large utility payment) while still catching `m-legacy-0041` (`₹92,213.10` vs V2 debit `p90 = ₹5,000.00`) and leaving zero false positives on `corpus-a`.
+### 7. Suspect rows in backfill: flag vs quarantine
+- **Chose:** Keep bad/unusable rows out (broken date, invalid direction, or amount `<= 0`). For rows that are valid but look weird (amount equals stated balance, or amount is over 10× the 90th percentile for that direction), flag them in the report but still copy them over.
+- **Skipped:** Dropping every flagged row silently, and the old merchant-word check (`WATER` / `TEA` / `CHAI` over `₹50,000`).
+- **Why:** Broken rows or zero/negative amounts can't become valid transactions, and a `₹0` row used to crash the whole backfill. On the other hand, silently dropping a huge valid-looking payment risks hiding real money (like rent or tuition) and makes SQL and DynamoDB disagree. Removing merchant words stopped false alarms on normal big bills while still catching the `₹92,213.10` legacy water-can row (above 10× `₹5,000`).
 
-### 8. Fail when DynamoDB is unreachable (no in-memory fallback)
-- **Chose**: `backfill` and `check-consistency` require a reachable `DYNAMO_ENDPOINT` (checked via read-only `listTables(limit(1))`) and throw `IllegalStateException` if it is unset, invalid, or down. `bench` also fails loudly whenever `DYNAMO_ENDPOINT` is set or `--require-dynamo` is passed.
-- **Rejected**: Silently falling back to `InMemoryDocumentStore`.
-- **Why**: Earlier code swallowed provider errors and fell back to memory. Worse, `check-consistency` backfilled SQL into a fresh in-memory store and compared SQL against that copy, so it always printed `CONSISTENT (OK)` and exited `0`. A silent fallback in data migration or parity checks is worse than crashing because it lies about work that never persisted.
+### 8. Failing loudly when DynamoDB isn't reachable
+- **Chose:** `backfill` and `check-consistency` fail right away if `DYNAMO_ENDPOINT` is missing, wrong, or unreachable. `bench` also fails if an endpoint is given and can't be reached (or `--require-dynamo` is passed).
+- **Skipped:** Falling back quietly to an in-memory store.
+- **Why:** Before this fix, if DynamoDB wasn't up, `backfill` wrote to memory and threw the data away on exit while printing success. Even worse, `check-consistency` copied SQL into a fresh memory store and compared SQL to itself, so it always said everything matched. Failing clearly is much safer than pretending it worked.
 
-### 9. Skipping failed and declined transaction alerts
-- **Chose**: Added `Parsers.isFailedOrDeclined(body)` matching word-bounded `failed`, `declined`, `unsuccessful`, `not completed`, `could not be completed/processed`, `unable to process`, and `transaction/txn/payment [was|has been] rejected`, returning `ParseResult.Skipped("FAILED_TXN")` in `HdfcSmsParser`, `IciciSmsParser`, and `EmailParser`.
-- **Rejected**: Matching `reversal` as a skip word, or leaving failed-status checking out because `corpus-a` had none.
-- **Why**: A declined card swipe or failed UPI payment matches the start of the normal templates, so without this check a hidden evaluation corpus containing failed alerts would overcount spend. I specifically kept `REVERSAL` credits parsed because `m-00114-2b43fd` (`₹3,000.00` `REVERSAL ATM WDL NOIDA`) actually credits the account and is required for the balance chain to reconcile.
+### 9. Skipping failed and declined alerts
+- **Chose:** Skip bank SMS/emails that say the payment failed, was declined, wasn't completed, or was rejected.
+- **Skipped:** Skipping `REVERSAL` messages.
+- **Why:** Failed or declined alerts often start with the same wording as real debits, so a new test corpus with them would inflate spend. I kept `REVERSAL` credits because `₹3,000` ATM withdrawal reversal in `corpus-a` actually adds money back to the account and the balance chain needs it.
