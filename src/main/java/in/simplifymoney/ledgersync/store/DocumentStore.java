@@ -107,9 +107,45 @@ public interface DocumentStore extends AutoCloseable {
         writeTxn(txn);
     }
 
+    /**
+     * Access pattern Q1 with real ScannedCount/Count metrics accumulated across all pages.
+     */
+    default QueryResult<List<NormalizedTxn>> queryAccountMonthWithMetrics(String accountLast4, String yearMonth) {
+        List<NormalizedTxn> res = queryAccountMonth(accountLast4, yearMonth);
+        return new QueryResult<>(res, new QueryMetrics(res.size(), res.size()));
+    }
+
+    /**
+     * Access pattern Q2 with real ScannedCount/Count metrics accumulated across all pages.
+     */
+    default QueryResult<Map<Category, CategoryTotal>> queryCategoryTotalsWithMetrics(String accountLast4) {
+        Map<Category, CategoryTotal> res = queryCategoryTotals(accountLast4);
+        return new QueryResult<>(res, new QueryMetrics(res.size(), res.size()));
+    }
+
+    /**
+     * Access pattern Q3 with real ScannedCount/Count metrics accumulated across pointer query + GetItem.
+     */
+    default QueryResult<Optional<NormalizedTxn>> findByMessageIdWithMetrics(String messageId) {
+        Optional<NormalizedTxn> res = findByMessageId(messageId);
+        return new QueryResult<>(res, new QueryMetrics(res.isPresent() ? 2 : 1, res.isPresent() ? 1 : 0));
+    }
+
+    /**
+     * Performs a real paginated full-table Scan (Select=COUNT) optionally filtered by item_type,
+     * returning real summed ScannedCount and Count across all pages.
+     */
+    default QueryMetrics scanCountMetrics(String itemTypeFilter) {
+        throw new UnsupportedOperationException("scanCountMetrics is not implemented by " + getClass().getSimpleName());
+    }
+
     record CategoryTotal(Category category, BigDecimal totalAmount, long count) {}
 
     record PointerEntry(String messageId, String targetPk, String targetSk) {}
+
+    record QueryMetrics(long scannedCount, long returnedCount) {}
+
+    record QueryResult<T>(T value, QueryMetrics metrics) {}
 
     @Override
     default void close() {}

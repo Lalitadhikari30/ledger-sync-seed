@@ -64,86 +64,97 @@ public final class BenchmarkRunner {
             }
         }
 
-        // Benchmark Q1: Account month query, newest first
+        // Benchmark Q1: Account month query, newest first (real ScannedCount / Count)
         int q1Iterations = 500;
         long[] q1Latencies = new long[q1Iterations];
-        int q1ItemsReturned = 0;
+        long q1ScannedTotal = 0;
+        long q1ReturnedTotal = 0;
         for (int i = 0; i < q1Iterations; i++) {
             String acct = ACCOUNTS[i % ACCOUNTS.length];
             String ym = String.format("2026-%02d", 1 + (i % 12));
             long t0 = System.nanoTime();
-            List<NormalizedTxn> res = store.queryAccountMonth(acct, ym);
+            DocumentStore.QueryResult<List<NormalizedTxn>> res = store.queryAccountMonthWithMetrics(acct, ym);
             q1Latencies[i] = System.nanoTime() - t0;
-            q1ItemsReturned = res.size();
+            q1ScannedTotal += res.metrics().scannedCount();
+            q1ReturnedTotal += res.metrics().returnedCount();
         }
         Arrays.sort(q1Latencies);
+        double q1AvgScanned = (double) q1ScannedTotal / q1Iterations;
+        double q1AvgReturned = (double) q1ReturnedTotal / q1Iterations;
 
-        // Benchmark Q2: Category totals query
+        // Benchmark Q2: Category totals query (real ScannedCount / Count)
         int q2Iterations = 1000;
         long[] q2Latencies = new long[q2Iterations];
-        int q2ItemsReturned = 0;
+        long q2ScannedTotal = 0;
+        long q2ReturnedTotal = 0;
         for (int i = 0; i < q2Iterations; i++) {
             String acct = ACCOUNTS[i % ACCOUNTS.length];
             long t0 = System.nanoTime();
-            Map<Category, DocumentStore.CategoryTotal> res = store.queryCategoryTotals(acct);
+            DocumentStore.QueryResult<Map<Category, DocumentStore.CategoryTotal>> res =
+                    store.queryCategoryTotalsWithMetrics(acct);
             q2Latencies[i] = System.nanoTime() - t0;
-            q2ItemsReturned = res.size();
+            q2ScannedTotal += res.metrics().scannedCount();
+            q2ReturnedTotal += res.metrics().returnedCount();
         }
         Arrays.sort(q2Latencies);
+        double q2AvgScanned = (double) q2ScannedTotal / q2Iterations;
+        double q2AvgReturned = (double) q2ReturnedTotal / q2Iterations;
 
-        // Benchmark Q3: Message pointer lookup
+        // Benchmark Q3: Message pointer lookup (real ScannedCount / Count)
         int q3Iterations = Math.min(1000, sampleMessageIds.size());
         long[] q3Latencies = new long[q3Iterations];
+        long q3ScannedTotal = 0;
+        long q3ReturnedTotal = 0;
         for (int i = 0; i < q3Iterations; i++) {
             String mid = sampleMessageIds.get(i % sampleMessageIds.size());
             long t0 = System.nanoTime();
-            Optional<NormalizedTxn> res = store.findByMessageId(mid);
+            DocumentStore.QueryResult<Optional<NormalizedTxn>> res = store.findByMessageIdWithMetrics(mid);
             q3Latencies[i] = System.nanoTime() - t0;
+            q3ScannedTotal += res.metrics().scannedCount();
+            q3ReturnedTotal += res.metrics().returnedCount();
         }
         Arrays.sort(q3Latencies);
+        double q3AvgScanned = q3Iterations > 0 ? (double) q3ScannedTotal / q3Iterations : 0.0;
+        double q3AvgReturned = q3Iterations > 0 ? (double) q3ReturnedTotal / q3Iterations : 0.0;
+
+        // Real paginated full-table Scan for naive cost baseline
+        DocumentStore.QueryMetrics fullScanMetrics = store.scanCountMetrics(null);
+        long scanScannedCount = fullScanMetrics.scannedCount();
+        long scanMatchedCount = fullScanMetrics.returnedCount();
 
         // Print Latency Results
         System.out.println("LATENCY & THROUGHPUT BENCHMARK");
         System.out.println("--------------------------------------------------------------------------------");
         System.out.printf("%-10s | %-16s | %-10s | %-10s | %-10s | %-14s%n",
-                "Query", "Access Pattern", "p50 (us)", "p95 (us)", "p99 (us)", "Items Returned");
+                "Query", "Access Pattern", "p50 (us)", "p95 (us)", "p99 (us)", "Avg Returned");
         System.out.println("--------------------------------------------------------------------------------");
-        printRow("Q1", "Account Month", q1Latencies, q1ItemsReturned);
-        printRow("Q2", "Category Totals", q2Latencies, q2ItemsReturned);
-        printRow("Q3", "Message Pointer", q3Latencies, 1);
+        printRow("Q1", "Account Month", q1Latencies, q1AvgReturned);
+        printRow("Q2", "Category Totals", q2Latencies, q2AvgReturned);
+        printRow("Q3", "Message Pointer", q3Latencies, q3AvgReturned);
         System.out.println("--------------------------------------------------------------------------------");
 
-        // Cost Analysis: Single-Table Query vs Naive Scan
-        long totalTableItems = (long) n * 2 + (long) ACCOUNTS.length * 4; // Txn + Pointers + Totals
-        long q1Examined = (long) n / (ACCOUNTS.length * 12);
-        long q2Examined = 4;
-        long q3Examined = 2; // Pointer query (1) + GetItem (1)
-
-        System.out.println("\nCOST ANALYSIS: SINGLE-TABLE QUERY VS NAIVE SCAN");
+        // Cost Analysis: real measured ScannedCount / Count vs real paginated Scan
+        System.out.println("\nCOST ANALYSIS: SINGLE-TABLE QUERY VS NAIVE FULL SCAN (REAL SCANNEDCOUNT/COUNT)");
         System.out.println("--------------------------------------------------------------------------------");
         System.out.printf("%-6s | %-15s | %-15s | %-15s | %-15s%n",
-                "Query", "Query Examined", "Query Returned", "Scan Examined", "Efficiency Gain");
+                "Query", "Avg ScannedCnt", "Avg Count", "Scan ScannedCnt", "Efficiency Gain");
         System.out.println("--------------------------------------------------------------------------------");
-        System.out.printf("%-6s | %-15s | %-15s | %-15s | %-15s%n",
-                "Q1", String.format("%,d", q1Examined), String.format("%,d", q1ItemsReturned),
-                String.format("%,d", totalTableItems), String.format("%.1fx fewer reads", (double) totalTableItems / Math.max(1, q1Examined)));
-        System.out.printf("%-6s | %-15s | %-15s | %-15s | %-15s%n",
-                "Q2", String.format("%,d", q2Examined), String.format("%,d", q2ItemsReturned),
-                String.format("%,d", totalTableItems), String.format("%.1fx fewer reads", (double) totalTableItems / q2Examined));
-        System.out.printf("%-6s | %-15s | %-15s | %-15s | %-15s%n",
-                "Q3", String.format("%,d", q3Examined), "1",
-                String.format("%,d", (long) n), String.format("%.1fx fewer reads", (double) n / q3Examined));
+        System.out.printf("%-6s | %15.1f | %15.1f | %,15d | %10.1fx fewer%n",
+                "Q1", q1AvgScanned, q1AvgReturned, scanScannedCount, scanScannedCount / Math.max(1.0, q1AvgScanned));
+        System.out.printf("%-6s | %15.1f | %15.1f | %,15d | %10.1fx fewer%n",
+                "Q2", q2AvgScanned, q2AvgReturned, scanScannedCount, scanScannedCount / Math.max(1.0, q2AvgScanned));
+        System.out.printf("%-6s | %15.1f | %15.1f | %,15d | %10.1fx fewer%n",
+                "Q3", q3AvgScanned, q3AvgReturned, scanScannedCount, scanScannedCount / Math.max(1.0, q3AvgScanned));
         System.out.println("--------------------------------------------------------------------------------");
-        System.out.println("Summary: Single-table Query achieves 1:1 or 2:1 examined-to-returned efficiency,");
-        System.out.println("completely eliminating the full-table scan waste of naive database schemas.");
+        System.out.printf("Full-table Scan (Select=COUNT): ScannedCount=%,d, Count=%,d%n", scanScannedCount, scanMatchedCount);
         System.out.println("================================================================================\n");
     }
 
-    private static void printRow(String name, String desc, long[] latenciesNanos, int itemsReturned) {
+    private static void printRow(String name, String desc, long[] latenciesNanos, double avgReturned) {
         double p50 = latenciesNanos[(int) (latenciesNanos.length * 0.50)] / 1_000.0;
         double p95 = latenciesNanos[(int) (latenciesNanos.length * 0.95)] / 1_000.0;
         double p99 = latenciesNanos[(int) (latenciesNanos.length * 0.99)] / 1_000.0;
-        System.out.printf("%-10s | %-16s | %10.1f | %10.1f | %10.1f | %14d%n",
-                name, desc, p50, p95, p99, itemsReturned);
+        System.out.printf("%-10s | %-16s | %10.1f | %10.1f | %10.1f | %14.1f%n",
+                name, desc, p50, p95, p99, avgReturned);
     }
 }

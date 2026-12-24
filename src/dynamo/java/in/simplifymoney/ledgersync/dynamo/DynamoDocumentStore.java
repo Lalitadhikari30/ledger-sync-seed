@@ -287,39 +287,89 @@ public class DynamoDocumentStore implements DocumentStore {
         client.transactWriteItems(req);
     }
 
+    private record PaginatedResult(List<Map<String, AttributeValue>> items, QueryMetrics metrics) {}
+
+    private PaginatedResult executePaginatedQuery(QueryRequest.Builder builder) {
+        List<Map<String, AttributeValue>> items = new ArrayList<>();
+        long scannedCount = 0;
+        long count = 0;
+        Map<String, AttributeValue> startKey = null;
+        do {
+            if (startKey != null && !startKey.isEmpty()) {
+                builder.exclusiveStartKey(startKey);
+            }
+            QueryResponse resp = client.query(builder.build());
+            if (resp.hasItems()) {
+                items.addAll(resp.items());
+            }
+            scannedCount += resp.scannedCount() != null ? resp.scannedCount() : 0L;
+            count += resp.count() != null ? resp.count() : 0L;
+            startKey = resp.hasLastEvaluatedKey() ? resp.lastEvaluatedKey() : null;
+        } while (startKey != null && !startKey.isEmpty());
+        return new PaginatedResult(items, new QueryMetrics(scannedCount, count));
+    }
+
+    private PaginatedResult executePaginatedScan(ScanRequest.Builder builder) {
+        List<Map<String, AttributeValue>> items = new ArrayList<>();
+        long scannedCount = 0;
+        long count = 0;
+        Map<String, AttributeValue> startKey = null;
+        do {
+            if (startKey != null && !startKey.isEmpty()) {
+                builder.exclusiveStartKey(startKey);
+            }
+            ScanResponse resp = client.scan(builder.build());
+            if (resp.hasItems()) {
+                items.addAll(resp.items());
+            }
+            scannedCount += resp.scannedCount() != null ? resp.scannedCount() : 0L;
+            count += resp.count() != null ? resp.count() : 0L;
+            startKey = resp.hasLastEvaluatedKey() ? resp.lastEvaluatedKey() : null;
+        } while (startKey != null && !startKey.isEmpty());
+        return new PaginatedResult(items, new QueryMetrics(scannedCount, count));
+    }
+
     @Override
     public List<NormalizedTxn> queryAccountMonth(String accountLast4, String yearMonth) {
+        return queryAccountMonthWithMetrics(accountLast4, yearMonth).value();
+    }
+
+    @Override
+    public QueryResult<List<NormalizedTxn>> queryAccountMonthWithMetrics(String accountLast4, String yearMonth) {
         String tpk = "ACCT#" + accountLast4 + "#" + yearMonth;
-        QueryResponse resp = client.query(QueryRequest.builder()
+        PaginatedResult res = executePaginatedQuery(QueryRequest.builder()
                 .tableName(tableName)
                 .keyConditionExpression("pk = :pk")
                 .expressionAttributeValues(Map.of(":pk", AttributeValue.builder().s(tpk).build()))
-                .scanIndexForward(false) // Newest first
-                .build());
+                .scanIndexForward(false)); // Newest first
 
         List<NormalizedTxn> result = new ArrayList<>();
-        for (Map<String, AttributeValue> item : resp.items()) {
+        for (Map<String, AttributeValue> item : res.items()) {
             if (item.containsKey("item_type") && "TXN".equals(item.get("item_type").s())) {
                 result.add(fromDynamoItem(item));
             }
         }
-        return result;
+        return new QueryResult<>(result, res.metrics());
     }
 
     @Override
     public Map<Category, CategoryTotal> queryCategoryTotals(String accountLast4) {
+        return queryCategoryTotalsWithMetrics(accountLast4).value();
+    }
+
+    @Override
+    public QueryResult<Map<Category, CategoryTotal>> queryCategoryTotalsWithMetrics(String accountLast4) {
         String cpk = categoryTotalPk(accountLast4);
-        QueryResponse resp = client.query(QueryRequest.builder()
+        PaginatedResult res = executePaginatedQuery(QueryRequest.builder()
                 .tableName(tableName)
                 .keyConditionExpression("pk = :pk and begins_with(sk, :prefix)")
                 .expressionAttributeValues(Map.of(
                         ":pk", AttributeValue.builder().s(cpk).build(),
                         ":prefix", AttributeValue.builder().s("TOTAL#").build()
-                ))
-                .build());
+                )));
 
         Map<Category, CategoryTotal> result = new EnumMap<>(Category.class);
-        for (Map<String, AttributeValue> item : resp.items()) {
+        for (Map<String, AttributeValue> item : res.items()) {
             String sk = item.get("sk").s();
             String catName = sk.substring("TOTAL#".length());
             Category cat = Category.valueOf(catName);
@@ -327,26 +377,31 @@ public class DynamoDocumentStore implements DocumentStore {
             long count = Long.parseLong(item.get("txn_count").n());
             result.put(cat, new CategoryTotal(cat, amt, count));
         }
-        return result;
+        return new QueryResult<>(result, res.metrics());
     }
 
     @Override
     public Optional<NormalizedTxn> findByMessageId(String messageId) {
+        return findByMessageIdWithMetrics(messageId).value();
+    }
+
+    @Override
+    public QueryResult<Optional<NormalizedTxn>> findByMessageIdWithMetrics(String messageId) {
         // Q3: Pointer Query (pk = MSG#{messageId}, sk = TXN) + GetItem (target_pk, target_sk)
-        QueryResponse ptrResp = client.query(QueryRequest.builder()
+        PaginatedResult ptrRes = executePaginatedQuery(QueryRequest.builder()
                 .tableName(tableName)
                 .keyConditionExpression("pk = :pk and sk = :sk")
                 .expressionAttributeValues(Map.of(
                         ":pk", AttributeValue.builder().s(pointerPk(messageId)).build(),
                         ":sk", AttributeValue.builder().s(pointerSk()).build()
-                ))
-                .build());
+                )));
 
-        if (ptrResp.items().isEmpty()) {
-            return Optional.empty();
+        long scanned = ptrRes.metrics().scannedCount();
+        if (ptrRes.items().isEmpty()) {
+            return new QueryResult<>(Optional.empty(), new QueryMetrics(scanned, 0));
         }
 
-        Map<String, AttributeValue> ptr = ptrResp.items().get(0);
+        Map<String, AttributeValue> ptr = ptrRes.items().get(0);
         String targetPk = ptr.get("target_pk").s();
         String targetSk = ptr.get("target_sk").s();
 
@@ -357,23 +412,23 @@ public class DynamoDocumentStore implements DocumentStore {
                         "sk", AttributeValue.builder().s(targetSk).build()
                 ))
                 .build());
+        scanned += 1;
 
         if (!txnResp.hasItem() || txnResp.item().isEmpty()) {
-            return Optional.empty();
+            return new QueryResult<>(Optional.empty(), new QueryMetrics(scanned, 0));
         }
 
-        return Optional.of(fromDynamoItem(txnResp.item()));
+        return new QueryResult<>(Optional.of(fromDynamoItem(txnResp.item())), new QueryMetrics(scanned, 1));
     }
 
     @Override
     public List<NormalizedTxn> allTxns() {
-        ScanResponse resp = client.scan(ScanRequest.builder()
+        PaginatedResult res = executePaginatedScan(ScanRequest.builder()
                 .tableName(tableName)
                 .filterExpression("item_type = :t")
-                .expressionAttributeValues(Map.of(":t", AttributeValue.builder().s("TXN").build()))
-                .build());
+                .expressionAttributeValues(Map.of(":t", AttributeValue.builder().s("TXN").build())));
         List<NormalizedTxn> list = new ArrayList<>();
-        for (Map<String, AttributeValue> item : resp.items()) {
+        for (Map<String, AttributeValue> item : res.items()) {
             list.add(fromDynamoItem(item));
         }
         return list;
@@ -381,13 +436,12 @@ public class DynamoDocumentStore implements DocumentStore {
 
     @Override
     public List<PointerEntry> allPointers() {
-        ScanResponse resp = client.scan(ScanRequest.builder()
+        PaginatedResult res = executePaginatedScan(ScanRequest.builder()
                 .tableName(tableName)
                 .filterExpression("item_type = :t")
-                .expressionAttributeValues(Map.of(":t", AttributeValue.builder().s("POINTER").build()))
-                .build());
+                .expressionAttributeValues(Map.of(":t", AttributeValue.builder().s("POINTER").build())));
         List<PointerEntry> list = new ArrayList<>();
-        for (Map<String, AttributeValue> item : resp.items()) {
+        for (Map<String, AttributeValue> item : res.items()) {
             String pk = item.get("pk").s();
             if (pk.startsWith("MSG#")) {
                 list.add(new PointerEntry(
@@ -397,6 +451,18 @@ public class DynamoDocumentStore implements DocumentStore {
             }
         }
         return list;
+    }
+
+    @Override
+    public QueryMetrics scanCountMetrics(String itemTypeFilter) {
+        ScanRequest.Builder builder = ScanRequest.builder()
+                .tableName(tableName)
+                .select(Select.COUNT);
+        if (itemTypeFilter != null) {
+            builder.filterExpression("item_type = :t")
+                    .expressionAttributeValues(Map.of(":t", AttributeValue.builder().s(itemTypeFilter).build()));
+        }
+        return executePaginatedScan(builder).metrics();
     }
 
     @Override

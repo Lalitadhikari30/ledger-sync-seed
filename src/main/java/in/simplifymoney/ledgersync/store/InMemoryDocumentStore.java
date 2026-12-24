@@ -198,33 +198,47 @@ public class InMemoryDocumentStore implements DocumentStore {
 
     @Override
     public List<NormalizedTxn> queryAccountMonth(String accountLast4, String yearMonth) {
+        return queryAccountMonthWithMetrics(accountLast4, yearMonth).value();
+    }
+
+    @Override
+    public QueryResult<List<NormalizedTxn>> queryAccountMonthWithMetrics(String accountLast4, String yearMonth) {
         String tpk = "ACCT#" + accountLast4 + "#" + yearMonth;
         Map<String, Map<String, Object>> partition = table.get(tpk);
-        if (partition == null) return List.of();
+        if (partition == null) return new QueryResult<>(List.of(), new QueryMetrics(0, 0));
 
         List<NormalizedTxn> result = new ArrayList<>();
         // ScanIndexForward = false -> reverse chronological
         List<String> sortedSks = new ArrayList<>(partition.keySet());
         sortedSks.sort(Comparator.reverseOrder());
 
+        long scanned = 0;
         for (String sk : sortedSks) {
+            scanned++;
             Map<String, Object> item = partition.get(sk);
             if ("TXN".equals(item.get("item_type"))) {
                 result.add(toTxn(item));
             }
         }
-        return result;
+        return new QueryResult<>(result, new QueryMetrics(scanned, result.size()));
     }
 
     @Override
     public Map<Category, CategoryTotal> queryCategoryTotals(String accountLast4) {
+        return queryCategoryTotalsWithMetrics(accountLast4).value();
+    }
+
+    @Override
+    public QueryResult<Map<Category, CategoryTotal>> queryCategoryTotalsWithMetrics(String accountLast4) {
         String cpk = categoryTotalPk(accountLast4);
         Map<String, Map<String, Object>> partition = table.get(cpk);
-        if (partition == null) return Map.of();
+        if (partition == null) return new QueryResult<>(Map.of(), new QueryMetrics(0, 0));
 
         Map<Category, CategoryTotal> result = new EnumMap<>(Category.class);
+        long scanned = 0;
         for (Map.Entry<String, Map<String, Object>> e : partition.entrySet()) {
             if (e.getKey().startsWith("TOTAL#")) {
+                scanned++;
                 Map<String, Object> item = e.getValue();
                 String catName = e.getKey().substring("TOTAL#".length());
                 Category cat = Category.valueOf(catName);
@@ -233,23 +247,43 @@ public class InMemoryDocumentStore implements DocumentStore {
                 result.put(cat, new CategoryTotal(cat, amt, cnt));
             }
         }
-        return result;
+        return new QueryResult<>(result, new QueryMetrics(scanned, result.size()));
     }
 
     @Override
     public Optional<NormalizedTxn> findByMessageId(String messageId) {
+        return findByMessageIdWithMetrics(messageId).value();
+    }
+
+    @Override
+    public QueryResult<Optional<NormalizedTxn>> findByMessageIdWithMetrics(String messageId) {
         // Q3: pointer lookup pk = MSG#{id}, sk = TXN -> then getItem target_pk, target_sk
         String ppk = pointerPk(messageId);
         String psk = pointerSk();
         Map<String, Object> ptr = getItem(ppk, psk);
-        if (ptr == null) return Optional.empty();
+        if (ptr == null) return new QueryResult<>(Optional.empty(), new QueryMetrics(1, 0));
 
         String tpk = (String) ptr.get("target_pk");
         String tsk = (String) ptr.get("target_sk");
         Map<String, Object> txnItem = getItem(tpk, tsk);
-        if (txnItem == null) return Optional.empty();
+        if (txnItem == null) return new QueryResult<>(Optional.empty(), new QueryMetrics(2, 0));
 
-        return Optional.of(toTxn(txnItem));
+        return new QueryResult<>(Optional.of(toTxn(txnItem)), new QueryMetrics(2, 1));
+    }
+
+    @Override
+    public QueryMetrics scanCountMetrics(String itemTypeFilter) {
+        long scanned = 0;
+        long matched = 0;
+        for (Map<String, Map<String, Object>> partition : table.values()) {
+            for (Map<String, Object> item : partition.values()) {
+                scanned++;
+                if (itemTypeFilter == null || itemTypeFilter.equals(item.get("item_type"))) {
+                    matched++;
+                }
+            }
+        }
+        return new QueryMetrics(scanned, matched);
     }
 
     @Override
