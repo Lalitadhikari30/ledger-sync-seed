@@ -375,6 +375,26 @@ public class DynamoDocumentStore implements DocumentStore {
     }
 
     @Override
+    public List<PointerEntry> allPointers() {
+        ScanResponse resp = client.scan(ScanRequest.builder()
+                .tableName(tableName)
+                .filterExpression("item_type = :t")
+                .expressionAttributeValues(Map.of(":t", AttributeValue.builder().s("POINTER").build()))
+                .build());
+        List<PointerEntry> list = new ArrayList<>();
+        for (Map<String, AttributeValue> item : resp.items()) {
+            String pk = item.get("pk").s();
+            if (pk.startsWith("MSG#")) {
+                list.add(new PointerEntry(
+                        pk.substring("MSG#".length()),
+                        item.get("target_pk").s(),
+                        item.get("target_sk").s()));
+            }
+        }
+        return list;
+    }
+
+    @Override
     public void setCategoryTotal(String accountLast4, Category category, BigDecimal totalAmount, long count) {
         String cpk = categoryTotalPk(accountLast4);
         String csk = categoryTotalSk(category);

@@ -268,6 +268,24 @@ public class InMemoryDocumentStore implements DocumentStore {
     }
 
     @Override
+    public List<PointerEntry> allPointers() {
+        List<PointerEntry> list = new ArrayList<>();
+        for (Map.Entry<String, Map<String, Map<String, Object>>> e : table.entrySet()) {
+            if (e.getKey().startsWith("MSG#")) {
+                Map<String, Object> ptr = e.getValue().get(pointerSk());
+                if (ptr != null && "POINTER".equals(ptr.get("item_type"))) {
+                    String mid = e.getKey().substring("MSG#".length());
+                    list.add(new PointerEntry(
+                            mid,
+                            (String) ptr.get("target_pk"),
+                            (String) ptr.get("target_sk")));
+                }
+            }
+        }
+        return list;
+    }
+
+    @Override
     public void setCategoryTotal(String accountLast4, Category category, BigDecimal totalAmount, long count) {
         lock.lock();
         try {

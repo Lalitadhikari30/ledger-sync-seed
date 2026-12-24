@@ -55,6 +55,13 @@ public interface DocumentStore extends AutoCloseable {
     List<NormalizedTxn> allTxns();
 
     /**
+     * Reads all message pointer entries across the store (used for reverse pointer parity checks).
+     */
+    default List<PointerEntry> allPointers() {
+        return List.of();
+    }
+
+    /**
      * Directly updates a category total item (used for self-healing / repair).
      */
     void setCategoryTotal(String accountLast4, Category category, BigDecimal totalAmount, long count);
@@ -96,6 +103,8 @@ public interface DocumentStore extends AutoCloseable {
     }
 
     record CategoryTotal(Category category, BigDecimal totalAmount, long count) {}
+
+    record PointerEntry(String messageId, String targetPk, String targetSk) {}
 
     @Override
     default void close() {}

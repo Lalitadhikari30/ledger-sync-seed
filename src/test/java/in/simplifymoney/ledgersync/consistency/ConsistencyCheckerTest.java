@@ -1,6 +1,7 @@
 package in.simplifymoney.ledgersync.consistency;
 
 import in.simplifymoney.ledgersync.backfill.BackfillService;
+import in.simplifymoney.ledgersync.ledger.Categorizer;
 import in.simplifymoney.ledgersync.model.Category;
 import in.simplifymoney.ledgersync.model.Direction;
 import in.simplifymoney.ledgersync.model.NormalizedTxn;
@@ -35,6 +36,11 @@ class ConsistencyCheckerTest {
         sqlStore.migrate(Path.of("db", "migration"));
 
         docStore = new InMemoryDocumentStore();
+        // Align legacy SQL categories with current categorization rules before backfill so
+        // the baseline matches across every field (including category).
+        for (NormalizedTxn t : Categorizer.categorize(sqlStore.all(), sqlStore.cardAccounts())) {
+            sqlStore.updateCategory(t);
+        }
         // Backfill initial state into docStore
         BackfillService.run(sqlStore.connection(), docStore);
 
