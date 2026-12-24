@@ -157,20 +157,24 @@ public final class Reports {
             }
             if (opening == null) opening = ZERO;
 
-            BigDecimal running = opening;
+            BigDecimal computed = opening; // Never re-anchored: opening + credits - debits
+            BigDecimal anchored = opening; // Re-anchored after each gap solely to isolate incremental gaps
             NormalizedTxn prevWithBalance = null;
             BigDecimal prevStatedBalance = opening;
             List<Map<String, Object>> acctDiscrepancies = new ArrayList<>();
 
             for (NormalizedTxn t : txns) {
-                running = t.direction() == Direction.CREDIT
-                        ? running.add(t.amount())
-                        : running.subtract(t.amount());
+                computed = t.direction() == Direction.CREDIT
+                        ? computed.add(t.amount())
+                        : computed.subtract(t.amount());
+                anchored = t.direction() == Direction.CREDIT
+                        ? anchored.add(t.amount())
+                        : anchored.subtract(t.amount());
 
                 BigDecimal sb = balances.get(TxnKey.of(t));
                 if (sb != null) {
-                    if (sb.compareTo(running) != 0) {
-                        BigDecimal residual = sb.subtract(running);
+                    if (sb.compareTo(anchored) != 0) {
+                        BigDecimal residual = sb.subtract(anchored);
                         BigDecimal gapAmount = residual.abs().setScale(2);
                         String dirStr = residual.compareTo(BigDecimal.ZERO) < 0 ? "missing_debit" : "missing_credit";
 
@@ -194,8 +198,8 @@ public final class Reports {
                         acctDiscrepancies.add(disc);
                         topDiscrepancies.add(disc);
 
-                        // Re-anchor on the stated balance after each gap
-                        running = sb;
+                        // Re-anchor only the gap tracker so subsequent transactions don't repeat this gap
+                        anchored = sb;
                     }
                     prevWithBalance = t;
                     prevStatedBalance = sb;
@@ -205,7 +209,7 @@ public final class Reports {
             Map<String, Object> acctReport = new LinkedHashMap<>();
             acctReport.put("status", acctDiscrepancies.isEmpty() ? "MATCHED" : "DISCREPANCY");
             acctReport.put("opening_balance", opening.setScale(2).toPlainString());
-            acctReport.put("ledger_closing_balance", running.setScale(2).toPlainString());
+            acctReport.put("ledger_closing_balance", computed.setScale(2).toPlainString());
             if (expectedClosing != null) {
                 acctReport.put("bank_closing_balance", expectedClosing.setScale(2).toPlainString());
             }
