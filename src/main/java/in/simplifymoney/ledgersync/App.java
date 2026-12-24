@@ -69,14 +69,9 @@ public final class App {
                 for (int i = 2; i < args.length; i++) {
                     if ("--totals".equals(args[i]) && i + 1 < args.length) {
                         totalsConfig = Json.parseObject(Files.readString(Path.of(args[i + 1])));
+                        i++;
                     } else if ("--all".equals(args[i])) {
                         includeLegacy = true;
-                    }
-                }
-                if (totalsConfig == null) {
-                    Path defaultTotals = Path.of("fixtures", "corpus-a-totals.json");
-                    if (Files.exists(defaultTotals)) {
-                        totalsConfig = Json.parseObject(Files.readString(defaultTotals));
                     }
                 }
 
