@@ -1,41 +1,12 @@
-# Future Work & Production Punch List (UNFINISHED.md)
+# What's Unfinished / Unverified
 
-This document outlines architectural and operational enhancements planned for future iterations of `ledger-sync`.
+Only items that are actually unfinished or have not yet been verified against live infrastructure:
 
----
-
-### 1. Change Data Capture (CDC) via DynamoDB Streams
-- **Current State**: Transactions are written synchronously to DynamoDB and SQL via application service calls.
-- **Next Step**: Enable DynamoDB Streams with AWS Lambda / Kafka Connect to stream transaction events asynchronously.
-- **Value**: Enables real-time push notifications, fraud detection hooks, and live mobile dashboard updates without polling.
-
----
-
-### 2. PDF & NetBanking Statement Ingestion
-- **Current State**: Pipeline relies on opportunistic SMS and Email alert uploads. Lost messages (such as the missing ₹7,500.00 debit on account 4821) remain as honest gaps in the reconciliation report.
-- **Next Step**: Add an automated monthly PDF / NetBanking e-statement parser with OCR capabilities.
-- **Value**: Automatically reconciles missing SMS gaps against the authoritative monthly bank statement.
-
----
-
-### 3. ML-Driven Merchant Classification Fallback
-- **Current State**: Categorization relies on deterministic heuristics (UPI prefix for `MICRO`, 10-minute inter-account window for `TRANSFER`, and `CREDIT` for `INCOME`).
-- **Next Step**: Train a lightweight embeddings-based classifier to disambiguate cryptic UPI VPAs (e.g. `paytm-1293847@paytm` -> Coffee Shop) into detailed categories like Food, Utilities, Travel, and Health.
-
----
-
-### 4. Telemetry & Observability (OpenTelemetry & Prometheus)
-- **Current State**: Audit logs and summary diff tables are printed to stdout and structured JSON files.
-- **Next Step**: Integrate Micrometer / OpenTelemetry to emit real-time metrics:
-  - `ledger_messages_parsed_total{bank, channel}`
-  - `ledger_messages_skipped_total{reason}`
-  - `ledger_consistency_drift_detected_total`
-  - `ledger_query_duration_seconds{pattern="q1|q2|q3"}`
-- **Value**: Real-time alerting in PagerDuty / Grafana when bank SMS template drift occurs in production.
-
----
-
-### 5. Multi-Region Active-Active Deployment
-- **Current State**: Single DynamoDB table instance.
-- **Next Step**: Enable DynamoDB Global Tables with multi-region active-active write replication.
-- **Value**: Sub-10ms read latencies for users across global regions with automated regional failover.
+- **100k DynamoDB Local benchmark numbers in `README.md`**: Docker is not installed on the local development machine, and GitHub Actions has not yet produced a completed CI run (`total_runs=0` when checked). The CI workflow (`.github/workflows/ci.yml`) now runs `bench --n 100000 --require-dynamo` against `amazon/dynamodb-local`; `README.md` still needs the real six `ScannedCount`/`Count` numbers once that CI job runs green.
+- **`docker compose up --build` live smoke test**: Not executed locally because Docker is not installed on this machine. `installDist` was built and checked locally (`ledger-sync-0.1.0.jar`, `ledger-sync-dynamo-0.1.0.jar`, `dynamodb-2.25.16.jar`, `h2-2.2.224.jar`).
+- **`DynamoDocumentStoreIT` against real DynamoDB Local**: Skipped locally when `DYNAMO_ENDPOINT` is unset. Pagination and `ScannedCount`/`Count` aggregation are verified with a stubbed `DynamoDbClient` (`DynamoPaginationTest`), and the live integration test is wired to run in CI.
+- **Dedicated quarantine table / review workflow for backfill outliers**: Structurally invalid rows (`occurred_at`, `direction`, `amount <= 0`) are quarantined, while valid-schema suspect rows (`amount == stated_balance` or `> 10x p90`) are flagged in `BackfillReport.suspectRows()` and still migrated to preserve SQL <-> `DocumentStore` parity (see `DATA_DECISIONS.md` §5).
+- **`./gradlew selfCheck` Gradle task JDK selection**: Uses the JDK on `PATH` (failed locally when JDK 17 was on `PATH` while classes were compiled for Java 21). Running `SelfCheck` directly with JDK 21 and running `./verify.sh` with JDK 21 both work.
+- **Single missing SMS in `corpus-a`**: Account `4821` is short by `₹7,500.00` (256 txns vs 257 expected; computed closing balance `48626.34` vs bank closing `41126.34`) between `2026-07-29T11:53:00+05:30` and `17:06:00+05:30`. Reported honestly as a discrepancy; recovering it requires an authoritative bank statement / PDF parser.
+- **Author-owned write-ups**: `DECISIONS.md` (currently 4 entries vs 8–10 requested, with `TODO(Lalit)` markers) and `AI_DISCLOSURE.md` (with `TODO(Lalit)` markers) still need to be rewritten in the author's own words. `DATA_DECISIONS.md` §1–4 also retain `TODO(Lalit)` markers.
+- **Non-code assignment deliverables**: Task 0 (app profile, 3 referrals, feedback one-pager), Task 1 (Track teardown with screenshots), walkthrough recording (max 5 min), and updated CV are outside this repository.

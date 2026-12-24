@@ -3,7 +3,7 @@
     "4821": {
       "status": "DISCREPANCY",
       "opening_balance": "48211.40",
-      "ledger_closing_balance": "41126.34",
+      "ledger_closing_balance": "48626.34",
       "bank_closing_balance": "41126.34",
       "discrepancies": [
         {

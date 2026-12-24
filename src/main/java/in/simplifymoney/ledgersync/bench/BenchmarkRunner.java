@@ -50,6 +50,9 @@ public final class BenchmarkRunner {
 
             NormalizedTxn txn = new NormalizedTxn(acct, at, dir, amt, cat, merchant, List.of(msgId));
             store.writeTxn(txn);
+            if ((i + 1) % 25_000 == 0) {
+                System.out.printf("  populated %,d / %,d transactions...%n", i + 1, n);
+            }
         }
 
         long popDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - popStart);
@@ -146,6 +149,12 @@ public final class BenchmarkRunner {
         System.out.printf("%-6s | %15.1f | %15.1f | %,15d | %10.1fx fewer%n",
                 "Q3", q3AvgScanned, q3AvgReturned, scanScannedCount, scanScannedCount / Math.max(1.0, q3AvgScanned));
         System.out.println("--------------------------------------------------------------------------------");
+        System.out.printf("Q1 (%d runs): total ScannedCount=%,d, total Count=%,d, avg ScannedCount=%.1f, avg Count=%.1f%n",
+                q1Iterations, q1ScannedTotal, q1ReturnedTotal, q1AvgScanned, q1AvgReturned);
+        System.out.printf("Q2 (%d runs): total ScannedCount=%,d, total Count=%,d, avg ScannedCount=%.1f, avg Count=%.1f%n",
+                q2Iterations, q2ScannedTotal, q2ReturnedTotal, q2AvgScanned, q2AvgReturned);
+        System.out.printf("Q3 (%d runs): total ScannedCount=%,d, total Count=%,d, avg ScannedCount=%.1f, avg Count=%.1f%n",
+                q3Iterations, q3ScannedTotal, q3ReturnedTotal, q3AvgScanned, q3AvgReturned);
         System.out.printf("Full-table Scan (Select=COUNT): ScannedCount=%,d, Count=%,d%n", scanScannedCount, scanMatchedCount);
         System.out.println("================================================================================\n");
     }

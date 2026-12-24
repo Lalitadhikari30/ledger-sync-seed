@@ -40,6 +40,11 @@ jobs:
           DYNAMO_ENDPOINT: http://localhost:8000
         run: ./gradlew test --no-daemon
 
+      - name: benchmark 100k transactions against dynamodb-local
+        env:
+          DYNAMO_ENDPOINT: http://localhost:8000
+        run: ./gradlew run --no-daemon --args="bench --n 100000 --require-dynamo"
+
       - name: stop dynamodb-local
         if: always()
         run: docker rm -f dynamodb-local || true

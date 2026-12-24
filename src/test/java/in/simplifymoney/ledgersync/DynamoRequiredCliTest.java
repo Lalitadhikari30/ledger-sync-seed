@@ -98,4 +98,20 @@ class DynamoRequiredCliTest {
         assertFalse(res.output().toLowerCase().contains("memory model"),
                 "check-consistency must not fall back to memory model when DynamoDB is unreachable. Output:\n" + res.output());
     }
+
+    @Test
+    void benchFailsWhenRequireDynamoAndEndpointUnset() throws Exception {
+        CliResult res = runCli(null, "bench", "--n", "10", "--require-dynamo");
+        assertNotEquals(0, res.exitCode(), "bench --require-dynamo must fail when DYNAMO_ENDPOINT is unset. Output:\n" + res.output());
+        assertFalse(res.output().toLowerCase().contains("memory model"),
+                "bench --require-dynamo must not fall back to memory model. Output:\n" + res.output());
+    }
+
+    @Test
+    void benchFailsWhenDynamoEndpointUnreachable() throws Exception {
+        CliResult res = runCli("http://127.0.0.1:1", "bench", "--n", "10");
+        assertNotEquals(0, res.exitCode(), "bench must fail when DYNAMO_ENDPOINT is set but unreachable. Output:\n" + res.output());
+        assertFalse(res.output().toLowerCase().contains("memory model"),
+                "bench must not fall back to memory model when DYNAMO_ENDPOINT is unreachable. Output:\n" + res.output());
+    }
 }
