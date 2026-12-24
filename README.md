@@ -133,19 +133,29 @@ Billing Mode: `PAY_PER_REQUEST`
 
 ## 5. Benchmark Performance (100,000 Txn Run on DynamoDB Local)
 
-*Pending green CI run.* The previous table contained values from an old in-memory run with formula-estimated read counts and has been removed.
+Measured in GitHub Actions CI run #2 (commit `9ba49b4`) against `amazon/dynamodb-local:latest` (`-inMemory -sharedDb`) on a GitHub runner — **not** production AWS DynamoDB.
 
-`.github/workflows/ci.yml` now starts `amazon/dynamodb-local:latest`, runs all unit + DynamoDB integration tests, and executes:
+Command executed by `.github/workflows/ci.yml`:
 ```bash
 DYNAMO_ENDPOINT=http://localhost:8000 ./gradlew run --no-daemon --args="bench --n 100000 --require-dynamo"
 ```
-Once that CI job finishes green, the real `ScannedCount` and `Count` values for Q1, Q2, and Q3 (plus the full-table `Select=COUNT` scan baseline) will be recorded here directly from the CI log.
 
-| Query | Access Pattern | Examined (`ScannedCount`) | Returned (`Count`) |
-|---|---|---|---|
-| **Q1** | Account Month (Newest First) | *pending CI log* | *pending CI log* |
-| **Q2** | Category Totals | *pending CI log* | *pending CI log* |
-| **Q3** | Message Pointer Lookup | *pending CI log* | *pending CI log* |
+### Real `ScannedCount` vs `Count` (n = 100,000)
+| Query | Access Pattern | Examined (`ScannedCount`) | Returned (`Count`) | Full-Table Scan | Efficiency Gain |
+|---|---|---|---|---|---|
+| **Q1** | Account Month (Newest First, avg of 500 runs) | 828.2 | 828.2 | 200,040 | **241.5x fewer** |
+| **Q2** | Category Totals (avg of 1,000 runs) | 4 | 4 | 200,040 | **50,010.0x fewer** |
+| **Q3** | Message Pointer Lookup | 2 | 1 | 200,040 | **100,020.0x fewer** |
+
+- **Full-table count scan (`Select=COUNT`)**: `200,040` items (100,000 `TXN` + 100,000 `POINTER` + 40 `CATEGORY_TOTAL` items across 10 accounts × 4 categories).
+- **Why Q3 examines 2 items to return 1**: Q3 is a two-step lookup — first a `Query` on `pk = MSG#{message_id}, sk = TXN` (examines 1 `POINTER` item to retrieve `target_pk` / `target_sk`), followed by a `GetItem` on `(target_pk, target_sk)` (examines 1 `TXN` item and returns it).
+
+### Latency (p50, `dynamodb-local` on GitHub Runner — Not Production)
+| Query | Access Pattern | p50 Latency |
+|---|---|---|
+| **Q1** | Account Month (Newest First) | 17.7 ms |
+| **Q2** | Category Totals | 1.7 ms |
+| **Q3** | Message Pointer Lookup | 3.1 ms |
 
 ---
 
