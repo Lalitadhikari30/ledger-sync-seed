@@ -60,7 +60,13 @@ flowchart TD
 - **JDK 21** (`java -version` returning 21+).
 - **Gradle** (included via `./gradlew` wrapper).
 - **Bash** (Git Bash on Windows or standard Unix shell).
-- *Optional*: Docker for DynamoDB Local (`docker-compose up -d`).
+- **Docker** (for running the full stack via `docker compose up`, including DynamoDB Local).
+
+### Full Stack (One Command)
+```bash
+docker compose up --build
+```
+Starts `dynamodb-local` on port `8000` and runs the `app` container end-to-end (`migrate` → `ingest fixtures/corpus-a.jsonl` → `backfill` → `check-consistency` → `report out --totals fixtures/corpus-a-totals.json`), writing output files to `./out`.
 
 ### Verification (Zero-Dependency Smoke Test)
 `verify.sh` verifies that `src/main/java` compiles using the JDK alone with **no classpath, no network, and no Gradle**:
@@ -83,12 +89,12 @@ All commands are runnable via Gradle or direct Java executable:
 |---|---|---|
 | `migrate` | Applies relational database migrations (`db/migration/*.sql`) | `./gradlew run --args="migrate"` |
 | `ingest <file>` | Ingests a JSONL corpus of SMS/email messages into the ledger | `./gradlew run --args="ingest fixtures/corpus-a.jsonl"` |
-| `report <dir>` | Emits `ledger.json`, `summary.json`, and `reconciliation.json` | `./gradlew run --args="report submission"` |
-| `check-totals <file>` | Compares ledger against expected totals; prints diff table and exits 0 on honest match | `./gradlew run --args="check-totals fixtures/corpus-a-totals.json"` |
-| `bench [--n N]` | Executes 100,000 synthetic transaction latency & cost benchmark | `./gradlew run --args="bench --n 100000"` |
-| `backfill` | Migrates legacy SQL rows to DynamoDB store with deduplication | `./gradlew run --args="backfill"` |
-| `check-consistency` | Continuous parity check between SQL and Document Store | `./gradlew run --args="check-consistency"` |
-| `check-consistency --repair` | Automatically heals missing pointers and category total drift | `./gradlew run --args="check-consistency --repair"` |
+| `report <dir> [--totals <file>]` | Emits `ledger.json`, `summary.json`, and `reconciliation.json`. Loads totals **only** when `--totals <file>` is explicitly passed; `ledger_closing_balance` is computed without re-anchoring | `./gradlew run --args="report submission --totals fixtures/corpus-a-totals.json"` |
+| `check-totals <file>` | Compares ledger against expected totals, prints diff table and balance-chain discrepancies, and exits `0` only on an exact match (`1` on any mismatch, including missing-SMS gaps) | `./gradlew run --args="check-totals fixtures/corpus-a-totals.json"` |
+| `bench [--n N] [--require-dynamo]` | Benchmarks latency and real `ScannedCount`/`Count` at `N` synthetic transactions. Fails loudly if `DYNAMO_ENDPOINT` is set but unreachable, or if `--require-dynamo` is passed with no endpoint | `DYNAMO_ENDPOINT=http://localhost:8000 ./gradlew run --args="bench --n 100000 --require-dynamo"` |
+| `backfill` | Migrates legacy SQL rows to DynamoDB with deduplication and data-driven suspect checks (fails if `DYNAMO_ENDPOINT` is unset/unreachable; no in-memory fallback) | `DYNAMO_ENDPOINT=http://localhost:8000 ./gradlew run --args="backfill"` |
+| `check-consistency` | Field-level parity check and bidirectional pointer check between SQL and DynamoDB (fails if `DYNAMO_ENDPOINT` is unset/unreachable; no in-memory fallback) | `DYNAMO_ENDPOINT=http://localhost:8000 ./gradlew run --args="check-consistency"` |
+| `check-consistency --repair` | Automatically heals missing/misdirected pointers, txn-level category drift, and category totals | `DYNAMO_ENDPOINT=http://localhost:8000 ./gradlew run --args="check-consistency --repair"` |
 | `trace <message_id>` | Inspects the end-to-end lifecycle of a specific message ID | `./gradlew run --args="trace m-00001-31eb24"` |
 
 ---
@@ -125,23 +131,21 @@ Billing Mode: `PAY_PER_REQUEST`
 
 ---
 
-## 5. Benchmark Performance (Real 100,000 Txn Run)
+## 5. Benchmark Performance (100,000 Txn Run on DynamoDB Local)
 
-Run on 100,000 synthetic transactions spread across 10 accounts and 12 months:
+*Pending green CI run.* The previous table contained values from an old in-memory run with formula-estimated read counts and has been removed.
 
-### Latency Percentiles
-| Query | Access Pattern | p50 ($\mu$s) | p95 ($\mu$s) | p99 ($\mu$s) | Items Returned |
-|---|---|---|---|---|---|
-| **Q1** | Account Month (Newest First) | 2,193.5 | 4,049.1 | 5,486.8 | 813 |
-| **Q2** | Category Totals | 2.7 | 4.9 | 11.0 | 4 |
-| **Q3** | Message Pointer Lookup | 2.8 | 5.0 | 8.9 | 1 |
+`.github/workflows/ci.yml` now starts `amazon/dynamodb-local:latest`, runs all unit + DynamoDB integration tests, and executes:
+```bash
+DYNAMO_ENDPOINT=http://localhost:8000 ./gradlew run --no-daemon --args="bench --n 100000 --require-dynamo"
+```
+Once that CI job finishes green, the real `ScannedCount` and `Count` values for Q1, Q2, and Q3 (plus the full-table `Select=COUNT` scan baseline) will be recorded here directly from the CI log.
 
-### Cost Analysis: Single-Table Query vs Naive Full Scan
-| Query | Query Examined | Query Returned | Naive Scan Examined | Efficiency Gain |
-|---|---|---|---|---|
-| **Q1** | 833 | 813 | 200,040 | **240.1x fewer reads** |
-| **Q2** | 4 | 4 | 200,040 | **50,010.0x fewer reads** |
-| **Q3** | 2 | 1 | 100,000 | **50,000.0x fewer reads** |
+| Query | Access Pattern | Examined (`ScannedCount`) | Returned (`Count`) |
+|---|---|---|---|
+| **Q1** | Account Month (Newest First) | *pending CI log* | *pending CI log* |
+| **Q2** | Category Totals | *pending CI log* | *pending CI log* |
+| **Q3** | Message Pointer Lookup | *pending CI log* | *pending CI log* |
 
 ---
 
