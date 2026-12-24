@@ -18,8 +18,18 @@ import java.util.*;
  * Service to migrate relational SQL rows into the DocumentStore.
  * Re-canonicalizes keys, collapses duplicates, re-evaluates categories with current rules,
  * writes to DocumentStore idempotently, and flags suspect rows.
+ *
+ * Quarantine policy (documented in DATA_DECISIONS.md §5):
+ * - Structurally invalid rows (unparseable timestamp, invalid direction, non-positive amount)
+ *   are QUARANTINED (excluded from DocumentStore and reported in suspectRows).
+ * - Structurally valid but anomalous rows (amount == stated_balance, or amount > 10x per-direction p90
+ *   with n >= 5 deduplicated rows) are FLAGGED AND MIGRATED (not silently quarantined) so legitimate
+ *   large payments are never hidden and SQL <-> DocumentStore parity is preserved.
  */
 public final class BackfillService {
+
+    private static final int MIN_OUTLIER_SAMPLE_SIZE = 5;
+    private static final BigDecimal OUTLIER_P90_MULTIPLIER = new BigDecimal("10");
 
     public record SuspectRow(
             long sqlId,
@@ -45,6 +55,7 @@ public final class BackfillService {
             OffsetDateTime occurredAt,
             Direction direction,
             BigDecimal amount,
+            BigDecimal statedBalance,
             Category oldCategory,
             String merchant,
             List<String> messageIds
@@ -59,9 +70,11 @@ public final class BackfillService {
 
         boolean hasIsCard = hasColumn(conn, "LEDGER", "IS_CARD");
         boolean hasBalanceKind = hasColumn(conn, "LEDGER", "BALANCE_KIND");
+        boolean hasStatedBalance = hasColumn(conn, "LEDGER", "STATED_BALANCE");
         String selectCols = "SELECT id, account_last4, occurred_at, direction, amount, category, merchant, source_message_ids"
                 + (hasIsCard ? ", is_card" : "")
                 + (hasBalanceKind ? ", balance_kind" : "")
+                + (hasStatedBalance ? ", stated_balance" : "")
                 + " FROM ledger ORDER BY id";
 
         try (Statement st = conn.createStatement();
@@ -82,9 +95,16 @@ public final class BackfillService {
                     isCard = rs.getBoolean(colIdx++);
                 }
                 if (hasBalanceKind) {
-                    String bKind = rs.getString(colIdx);
+                    String bKind = rs.getString(colIdx++);
                     if ("LIMIT".equalsIgnoreCase(bKind)) {
                         isCard = true;
+                    }
+                }
+                BigDecimal statedBal = null;
+                if (hasStatedBalance) {
+                    BigDecimal rawBal = rs.getBigDecimal(colIdx);
+                    if (rawBal != null) {
+                        statedBal = rawBal.setScale(2);
                     }
                 }
                 if (isCard && acct != null) {
@@ -98,21 +118,24 @@ public final class BackfillService {
                     }
                 }
 
-                // 1. Check for timestamp anomalies
+                // 1. Check structural validity — invalid rows are quarantined (not written to DocumentStore)
+                boolean valid = true;
                 OffsetDateTime dt = null;
                 try {
                     dt = parseNormalizedTimestamp(atStr);
                 } catch (Exception e) {
+                    valid = false;
                     suspectRows.add(new SuspectRow(id, acct, atStr, dirStr, amt, mer,
-                            "Corrupted/unparseable timestamp: " + atStr));
+                            "QUARANTINED: corrupted/unparseable timestamp: " + atStr));
                 }
 
                 Direction dir = null;
                 try {
                     dir = Direction.valueOf(dirStr);
                 } catch (Exception e) {
+                    valid = false;
                     suspectRows.add(new SuspectRow(id, acct, atStr, dirStr, amt, mer,
-                            "Invalid transaction direction: " + dirStr));
+                            "QUARANTINED: invalid transaction direction: " + dirStr));
                 }
 
                 Category oldCat = null;
@@ -120,18 +143,14 @@ public final class BackfillService {
                     oldCat = Category.valueOf(catStr);
                 } catch (Exception ignored) {}
 
-                // 2. Check for suspicious amount / merchant anomalies (e.g. INC-2026-09-11 balance leakage)
                 if (amt.compareTo(BigDecimal.ZERO) <= 0) {
+                    valid = false;
                     suspectRows.add(new SuspectRow(id, acct, atStr, dirStr, amt, mer,
-                            "Non-positive transaction amount: " + amt));
-                } else if (amt.compareTo(new BigDecimal("50000.00")) > 0 && mer != null
-                        && (mer.toUpperCase().contains("WATER") || mer.toUpperCase().contains("TEA") || mer.toUpperCase().contains("CHAI"))) {
-                    suspectRows.add(new SuspectRow(id, acct, atStr, dirStr, amt, mer,
-                            "Implausible amount for merchant (probable balance leakage from INC-2026-09-11): " + amt + " for " + mer));
+                            "QUARANTINED: non-positive transaction amount: " + amt));
                 }
 
-                if (dt != null && dir != null) {
-                    rawRows.add(new RawSqlRow(id, acct, atStr, dt, dir, amt, oldCat, mer, msgIds));
+                if (valid) {
+                    rawRows.add(new RawSqlRow(id, acct, atStr, dt, dir, amt, statedBal, oldCat, mer, msgIds));
                 }
             }
         } catch (SQLException e) {
@@ -140,7 +159,7 @@ public final class BackfillService {
 
         int rowsRead = rawRows.size();
 
-        // 3. Deduplicate by canonical TxnKey and collapse message IDs
+        // 2. Deduplicate by canonical TxnKey and collapse message IDs
         Map<String, List<RawSqlRow>> grouped = new LinkedHashMap<>();
         for (RawSqlRow r : rawRows) {
             String canonicalKey = TxnKey.compute(TxnKey.canonical(r.accountLast4(), r.occurredAt(), r.direction(), r.amount()));
@@ -149,6 +168,7 @@ public final class BackfillService {
 
         int duplicatesCollapsed = 0;
         List<NormalizedTxn> candidateTxns = new ArrayList<>();
+        List<RawSqlRow> primaryRows = new ArrayList<>();
 
         for (Map.Entry<String, List<RawSqlRow>> entry : grouped.entrySet()) {
             List<RawSqlRow> group = entry.getValue();
@@ -175,6 +195,29 @@ public final class BackfillService {
                     new ArrayList<>(allMsgIds)
             );
             candidateTxns.add(txn);
+            primaryRows.add(primary);
+        }
+
+        // 3. Data-driven suspect detection on deduplicated valid rows (flag-and-migrate, no keyword checks)
+        Map<Direction, BigDecimal> p90ByDirection = computeP90ByDirection(primaryRows);
+        for (RawSqlRow r : primaryRows) {
+            if (r.statedBalance() != null && r.amount().compareTo(r.statedBalance()) == 0) {
+                suspectRows.add(new SuspectRow(r.id(), r.accountLast4(), r.occurredAtStr(), r.direction().name(),
+                        r.amount(), r.merchant(),
+                        "FLAGGED (migrated): amount equals stated_balance (" + r.statedBalance()
+                                + ") — probable balance leakage"));
+                continue;
+            }
+            BigDecimal p90 = p90ByDirection.get(r.direction());
+            if (p90 != null && p90.compareTo(BigDecimal.ZERO) > 0) {
+                BigDecimal threshold = p90.multiply(OUTLIER_P90_MULTIPLIER);
+                if (r.amount().compareTo(threshold) > 0) {
+                    suspectRows.add(new SuspectRow(r.id(), r.accountLast4(), r.occurredAtStr(), r.direction().name(),
+                            r.amount(), r.merchant(),
+                            String.format("FLAGGED (migrated): statistical outlier — amount %s exceeds %sx p90 (%s) for %s",
+                                    r.amount().setScale(2), OUTLIER_P90_MULTIPLIER, p90.setScale(2), r.direction())));
+                }
+            }
         }
 
         // 4. Re-evaluate categories using current engine rules (MICRO, TRANSFER, INCOME, SPEND)
@@ -190,6 +233,22 @@ public final class BackfillService {
         BackfillReport report = new BackfillReport(rowsRead, documentsWritten, duplicatesCollapsed, suspectRows);
         printReport(report);
         return report;
+    }
+
+    private static Map<Direction, BigDecimal> computeP90ByDirection(List<RawSqlRow> rows) {
+        Map<Direction, List<BigDecimal>> amountsByDir = new EnumMap<>(Direction.class);
+        for (RawSqlRow r : rows) {
+            amountsByDir.computeIfAbsent(r.direction(), k -> new ArrayList<>()).add(r.amount());
+        }
+        Map<Direction, BigDecimal> p90 = new EnumMap<>(Direction.class);
+        for (Map.Entry<Direction, List<BigDecimal>> e : amountsByDir.entrySet()) {
+            List<BigDecimal> sorted = e.getValue();
+            if (sorted.size() < MIN_OUTLIER_SAMPLE_SIZE) continue;
+            Collections.sort(sorted);
+            int idx = (int) Math.floor((sorted.size() - 1) * 0.90);
+            p90.put(e.getKey(), sorted.get(idx));
+        }
+        return p90;
     }
 
     private static boolean hasColumn(Connection conn, String tableName, String columnName) {

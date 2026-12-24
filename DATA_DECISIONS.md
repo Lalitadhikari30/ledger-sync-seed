@@ -48,3 +48,18 @@
 - **Rationale**:
   - TODO(Lalit): rewrite in your own words — Follows the product specification for rolled-up micro-spending.
   - TODO(Lalit): rewrite in your own words — Excludes card transactions (e.g. ₹5.00 card authorization) and non-UPI debits (e.g. bank charges or SMS fees), keeping micro spend strictly aligned with daily UPI pocket expense habits.
+
+---
+
+### 5. Backfill Suspect Row Quarantine Policy & Data-Driven Detection
+- **Decision**:
+  1. **Quarantine structurally invalid rows** (unparseable `occurred_at`, invalid `direction`, or non-positive `amount <= 0`): exclude them from `DocumentStore` and report them in `BackfillReport.suspectRows()`.
+  2. **Flag-and-migrate structurally valid anomalies** (do **not** silently quarantine them): write them to `DocumentStore` while reporting them in `BackfillReport.suspectRows()` for operator review.
+  3. **Replace merchant keyword checks** (`WATER` / `TEA` / `CHAI`) with two purely data-driven checks run on deduplicated rows:
+     - **Exact balance-leakage check**: `stated_balance != null && amount == stated_balance` (direct signature of `INC-2026-09-11`).
+     - **Statistical outlier check**: `amount > 10 * p90` for the same `direction` when at least 5 deduplicated rows exist in that direction.
+- **Rationale**:
+  - Structurally invalid rows cannot construct a valid `NormalizedTxn` and must be quarantined instead of crashing the entire backfill.
+  - Silently quarantining valid-schema outliers risks hiding legitimate large payments (e.g., rent, tuition, annual utility bills) and breaks SQL <-> `DocumentStore` parity checks (`MISSING_DOCUMENT_TXN`) without a dedicated quarantine table/workflow.
+  - Removing merchant keywords eliminates false positives (e.g., a legitimate `₹55,000.00` `WATER UTILITY BOARD` payment in a high-value dataset) while catching balance leakage on any merchant name (e.g., `m-legacy-0041` `₹92,213.10` exceeds `10 * p90` of `₹5,000.00` in `V2__seed.sql`, with zero false positives in `corpus-a` where debit `max / p90 = 4.8x` and credit `max / p90 = 2.5x`).
+- **Follow-up**: When a dedicated quarantine table and human review queue are added, rows matching `amount == stated_balance` can be routed there with an explicit audit marker so `ConsistencyChecker` excludes them intentionally.
